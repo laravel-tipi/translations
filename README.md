@@ -19,12 +19,14 @@ Wine::whereTranslation('name', 'like', '%sap%')->orderByTranslation('name')->get
 - **Predictable reads**: attribute access falls back; explicit methods return exactly what is stored.
 - **Context-aware fallback** using Localization's locale contexts.
 - **Atomic, concurrency-safe writes** inside Eloquent's own save lifecycle, with model events and change tracking that behave like columns.
-- **Queries** that filter, order and pluck by translated values on SQLite, MySQL, MariaDB and PostgreSQL.
+- **Queries** that filter, order and pluck by translated values on MySQL, PostgreSQL and SQLite.
+- **Declarative tables**: the package's tables are [DB Schema](https://github.com/laravel-tipi/db-schema) declarations; your application generates and owns the migrations.
 - **No N+1**: eager load once, read any locale with or without fallback for free.
 
 ## Contents
 
 - [Installation](#installation)
+- [Database tables](#database-tables): schemas, custom models, tables and connections
 - [Making a model translatable](#making-a-model-translatable): JSON, table and shared storage
 - [Reading translations](#reading-translations) — implicit vs. explicit access
 - [Missing translations](#missing-translations)
@@ -43,8 +45,9 @@ Wine::whereTranslation('name', 'like', '%sap%')->orderByTranslation('name')->get
 ## Requirements
 
 - PHP 8.5+, Laravel 13
-- `laravel-tipi/localization` ^0.2, configured with your locales
-- SQLite, MySQL, MariaDB or PostgreSQL. The suite runs on SQLite, MySQL 8.4, MariaDB 11 and PostgreSQL 16. Querying JSON and shared storage needs one of these four; other databases throw a `LogicException` instead of guessing.
+- `laravel-tipi/localization` ^0.3, configured with your locales
+- `laravel-tipi/db-schema` ^0.2 (installed with the package) for the package's tables
+- MySQL 8.4, PostgreSQL 15 or later, or SQLite 3.37 or later. The suite runs on each of them, at the minimum versions and on PostgreSQL 18. Querying JSON and shared storage on another database throws a `LogicException` instead of guessing.
 
 ## Installation
 
@@ -52,17 +55,56 @@ Wine::whereTranslation('name', 'like', '%sap%')->orderByTranslation('name')->get
 composer require laravel-tipi/translations
 ```
 
-That is all for JSON and table storage. [Shared storage](#shared-storage) and [translation states](#translation-states) use the package's tables:
+That is all for JSON and table storage, which use your own columns and tables: with the default configuration the package declares no table and opens no connection of its own.
+
+[Shared storage](#shared-storage) and [translation states](#translation-states) use the package's two tables, which the package declares with [DB Schema](https://github.com/laravel-tipi/db-schema) once you enable them. Your application generates the migration and runs it:
 
 ```bash
-php artisan vendor:publish --tag=translations-config       # optional, see Configuration
-php artisan vendor:publish --tag=translations-migrations   # create_translations_table, create_translation_states_table
+php artisan vendor:publish --tag=translations-config   # then enable the tables you use:
+                                                        # shared.register_schema, states.register_schema
+php artisan schema:generate                             # review the plan; writes the migration
 php artisan migrate
 ```
 
-Delete the migration you don't need before migrating. Both create polymorphic tables whose `translatable_id` column follows [`morph_key_type`](#model-keys-and-morph-types): set it first if your models use UUID or ULID keys.
+Both tables are polymorphic: their `translatable_id` column follows [`polymorphic.key_type`](#model-keys-and-morph-types), so set it first if your models use UUID or ULID keys.
 
-Locales come from Localization: configure them there (`config/localization.php`). Translations does not define locales of its own.
+Locales come from Localization: configure them there (`config/tipi/localization.php`). Translations does not define locales of its own.
+
+## Database tables
+
+The package ships no migrations. Its tables are declared by schema classes, which DB Schema registers only while a `schema:*` command runs: ordinary requests load and compile nothing of it. Your application generates, reviews and owns the migrations, and `php artisan schema:status` reports drift.
+
+| Table | Used by | Declared by | Registered when |
+|---|---|---|---|
+| `translations` | `HasSharedTableTranslations` | `Schemas\TranslationColumns` | `shared.register_schema` is `true` (default `false`) |
+| `translation_states` | `HasTranslationStates` | `Schemas\TranslationStateColumns` | `states.register_schema` is `true` (default `false`) |
+
+- **Integrity.** Each table has a unique key: one row per model, locale and attribute (`tipi_translations_owner_unique`), and one state per model and locale (`tipi_translation_states_owner_unique`). Upserts and concurrent writers rely on them. Values, owners, locales and attributes are `NOT NULL`. The tables are polymorphic, so there is no foreign key (see [Integrity without a foreign key](#integrity-without-a-foreign-key)). The keys are named after the package because schema attributes can't follow a configured table name, so each table exists once per database.
+- **Custom models, tables and connections.** The table and connection are those of the configured model (`shared.model`, `states.model`): extend `Translation` or `TranslationState`, set `$table` or `$connection`, and configure the subclass. The package reads, writes and declares that table on that connection. Translatable models must use the same connection as their rows.
+- **Key type.** `polymorphic.key_type` selects the variant of each schema (`IntegerKeyTranslationSchema`, `UuidKeyTranslationSchema`, and so on).
+- **Upgrading** the package changes no table by itself. When a release changes a declaration, `schema:status` reports the table as changed and you generate a migration as for any change. Changing a configured model's table or connection later is not a move: DB Schema treats it as a new table and asks before dropping the old one.
+
+To own a table (to add columns or indexes, say), leave the package's schema disabled and declare your own from the abstract columns and the key trait of your key type:
+
+```php
+namespace App\Schemas;
+
+use Tipi\DbSchema\Attributes\Column;
+use Tipi\DbSchema\Attributes\Table;
+use Tipi\Translations\Schemas\MorphKeys\IntegerMorphKey;
+use Tipi\Translations\Schemas\TranslationColumns;
+
+#[Table('translations')]
+class TranslationSchema extends TranslationColumns
+{
+    use IntegerMorphKey; // or UuidMorphKey, UlidMorphKey, StringMorphKey
+
+    #[Column(length: 32)]
+    public ?string $reviewer;
+}
+```
+
+While both are registered, DB Schema refuses with an error naming both classes, never picking one.
 
 ## Making a model translatable
 
@@ -86,13 +128,22 @@ class Grape extends Model implements TranslatableModel
 ```
 
 ```php
-Schema::create('grapes', function (Blueprint $table) {
-    $table->id();
-    $table->json('name')->nullable();
-    $table->json('description')->nullable();
-    $table->timestamps();
-});
+#[Table('grapes', model: Grape::class)]
+#[Timestamps]
+class GrapeSchema extends Schema
+{
+    #[Id]
+    public int $id;
+
+    #[Column(type: 'json')]
+    public ?array $name;
+
+    #[Column(type: 'json')]
+    public ?array $description;
+}
 ```
+
+The examples declare tables with DB Schema; a Laravel migration with the same columns works the same way.
 
 A column holds an object keyed by locale: `{"en": "Saperavi", "ka": "საფერავი"}`. Do not add casts for these columns.
 
@@ -116,16 +167,27 @@ class WineTranslation extends Model
 ```
 
 ```php
-Schema::create('wine_translations', function (Blueprint $table) {
-    $table->id();
-    $table->foreignId('wine_id')->constrained()->cascadeOnDelete();
-    $table->string('locale_code', 16);
-    $table->string('name')->nullable();
-    $table->text('description')->nullable();
-    $table->timestamps();
+#[Table('wine_translations', model: WineTranslation::class)]
+#[Timestamps]
+#[Unique(columns: ['wine_id', 'locale_code'])]
+class WineTranslationSchema extends Schema
+{
+    #[Id]
+    public int $id;
 
-    $table->unique(['wine_id', 'locale_code']);
-});
+    #[ForeignId]
+    #[ForeignKey(on: WineSchema::class, onDelete: 'cascade')]
+    public int $wine_id;
+
+    #[Column(length: 16)]
+    public string $locale_code;
+
+    #[Column(length: 255)]
+    public ?string $name;
+
+    #[Column(type: 'text')]
+    public ?string $description;
+}
 ```
 
 By convention the translation model is the model's class name plus `Translation`, in the same namespace. To use another model or foreign key, define the relation yourself:
@@ -155,7 +217,7 @@ class Region extends Model implements TranslatableModel
 }
 ```
 
-Publish and run the `create_translations_table` migration (see [Installation](#installation)). The table has `translatable_type`, `translatable_id`, `locale_code`, `attribute`, a JSON `value` and timestamps, with a unique index on the first four.
+Enable the package's `translations` table (`shared.register_schema`), then generate and run its migration (see [Installation](#installation)). The table has `translatable_type`, `translatable_id`, `locale_code`, `attribute`, a JSON `value` and timestamps, with a unique index on the first four.
 
 - Values are JSON, as in JSON storage: strings, numbers, booleans and arrays keep their type, and queries compare them the same way. There are no per-attribute casts or column types.
 - The rows are the `translations` relation (`MorphMany` of `Tipi\Translations\Models\Translation`). Eager load it like table storage's.
@@ -164,19 +226,19 @@ Publish and run the `create_translations_table` migration (see [Installation](#i
 
 #### Model keys and morph types
 
-`translatable_id` has one type per table, set by `morph_key_type` in `config/translations.php` before migrating. It applies to the shared table and the translation states table.
+`translatable_id` has one type per table, set by `polymorphic.key_type` in `config/tipi/translations.php` before generating the migration. It applies to the shared table and the translation states table.
 
-| `morph_key_type` | Column | Models |
+| `polymorphic.key_type` | Column (MySQL / PostgreSQL / SQLite) | Models |
 |---|---|---|
 | `null` (default) | follows Laravel's default morph key type (`Schema::morphUsingUuids()` / `morphUsingUlids()`), else `int` | |
-| `'int'` | unsigned big integer | integer keys |
-| `'uuid'` | `uuid` (native on PostgreSQL and MariaDB) | UUID keys (`HasUuids`) |
-| `'ulid'` | `char(26)` | ULID keys (`HasUlids`) |
+| `'int'` | `bigint unsigned` / `bigint` / `integer` | integer keys |
+| `'uuid'` | `char(36)` / `uuid` / `varchar` | UUID keys (`HasUuids`) |
+| `'ulid'` | `char(26)` / `char(26)` / `varchar` | ULID keys (`HasUlids`) |
 | `'string'` | `varchar(64)` | **any mix** of integer, UUID, ULID and string keys |
 
 Use `'string'` when your translatable models mix key types. Keys are then stored and compared as strings: the package's relation casts the model's key in its subqueries, so PostgreSQL's strict typing and MySQL's indexes both work, including in `has()`, `whereHas()` and `withCount()`. A model whose key type or value doesn't fit the column throws `InvalidTranslatableModelException` before any query, because databases would otherwise reject it, find nothing or store a wrong value depending on the engine.
 
-`morph_key_type` must match the columns: change it only together with them.
+The key type must match the columns: change it only together with them. `schema:generate` then plans the column change like any other.
 
 #### Integrity without a foreign key
 
@@ -295,7 +357,7 @@ Duplicates and the requested locale itself are skipped. Both are always active l
 Why this order? Localization lets each interface (context) have its own default locale. Suppose your admin panel runs in an `admin` context that defaults to Georgian, while the site defaults to English. An editor working in German sees the Georgian text first, in the language of the panel they are using, and the English text only if Georgian is missing too. The global default comes last because it is the authoring language: Localization requires every context to support it, so it is the most likely to exist.
 
 ```php
-// config/localization.php: default_locale "en"; contexts: web (all locales), admin (en, ka, de; default "ka")
+// config/tipi/localization.php: locales.default "en"; contexts: web (all locales), admin (en, ka, de; default "ka")
 // Stored: en = "Saperavi", ka = "საფერავი". Current locale: de.
 
 $wine->name; // in the "web" context:   "Saperavi"  (de → en)
@@ -408,7 +470,7 @@ Translations a `created`, `updated` or `saved` listener changes **stay pending**
 
 ### Concurrent edits
 
-Concurrent saves of the same model, from separate processes, behave like this on MySQL, MariaDB and PostgreSQL:
+Concurrent saves of the same model, from separate processes, behave like this on every supported database (on SQLite, see [Read-modify-write](#read-modify-write) for transaction modes):
 
 | Two writers change… | Result |
 |---|---|
@@ -423,7 +485,7 @@ Concurrent saves of the same model, from separate processes, behave like this on
 - **Table storage** locks the model row, then writes each changed locale with one atomic upsert of the changed columns, and deletes an emptied row only if it is still empty when deleted.
 - **Shared storage** locks the model row, then writes every changed value with one atomic upsert (each value is its own row) and deletes removed values. It never reads rows with locks, so writers of *different* models sharing the table don't block each other.
 
-Each storage locks the model's row before writing rows, and `delete()` locks it before deleting them, so a model is never deleted between the check and the write. These rules are tested with concurrent processes on MySQL, MariaDB and PostgreSQL, including many writers on different models of one shared table. A plain `save()` doesn't check what others saved: the same value saved by two editors is last-write-wins, as for any Eloquent attribute. Changes are computed from the model as you loaded it, so setting a value to what *your copy* already holds is no change, even if another process changed it meanwhile. To decide from what is stored *now*, use `lockTranslationsForUpdate()`.
+Each storage locks the model's row before writing rows, and `delete()` locks it before deleting them, so a model is never deleted between the check and the write. These rules are tested with concurrent processes on MySQL, PostgreSQL and SQLite (a database file in WAL mode, with `DEFERRED` and `IMMEDIATE` transactions), including many writers on different models of one shared table. A plain `save()` doesn't check what others saved: the same value saved by two editors is last-write-wins, as for any Eloquent attribute. Changes are computed from the model as you loaded it, so setting a value to what *your copy* already holds is no change, even if another process changed it meanwhile. To decide from what is stored *now*, use `lockTranslationsForUpdate()`.
 
 ### Read-modify-write
 
@@ -449,9 +511,13 @@ Every save of the model locks the same row, so no other save can change its tran
 - It throws `ModelNotFoundException` when the model was deleted, and `LogicException` for a model that isn't saved yet or has unsaved translation changes (they were computed from an older read: save or discard them first).
 - When the callback or the save throws, nothing is written and the changes the callback made are discarded, because they were decided from a read whose lock is gone. Call it again to retry.
 - Inside your own `DB::transaction()` it uses a savepoint, and the lock lasts until your transaction commits.
-- If your transaction read the model before, MySQL and PostgreSQL still hand the callback what is committed now. MariaDB (11.6+, `innodb_snapshot_isolation`) refuses the locking read instead with a `DeadlockException`, which rolls your transaction back so it can be retried. The callback never sees a stale value.
+- If your transaction read the model before, MySQL and PostgreSQL still hand the callback what is committed now.
 
-SQLite allows one writer at a time, so its writes never interleave.
+**SQLite** has no row locks, and its transactions begin as readers (`DEFERRED`, Laravel's default). The package takes the database's write lock before it reads, so the guarantee holds in every transaction mode:
+
+- Without a surrounding transaction, the callback reads what is stored now, and no other writer commits until it is saved.
+- In a surrounding transaction that has already read, another connection may have committed since. Its snapshot is then stale and SQLite won't let it take the write lock, so `lockTranslationsForUpdate()` refuses with `TranslationLockException` **before reading and before calling the callback**. Roll back and retry the surrounding transaction.
+- With `'transaction_mode' => 'IMMEDIATE'`, transactions take the write lock when they begin, so the refusal can't happen: other writers wait instead. Use it for SQLite applications with concurrent writers. `DEFERRED` transactions that read before writing also fail at once, rather than wait, when another writer is active (`DeadlockException`).
 
 ### Deadlocks and retries
 
@@ -480,7 +546,7 @@ On every attempt the callback runs again, with all its model events and listener
 
 - `replicate()` copies translations, in every storage. Attributes in `$except` are left out.
 - A model may define its own `save()`. Translations are still written, but a `save()` declared on the model class replaces the package's, which adds the transaction and the recovery after a failure. Wrap your logic in a `DB::transaction()` if you need both.
-- The model and its translation rows must use one database connection, so they share a transaction and lock. Rows follow the model's connection (`Model::on('tenant')`) unless the translation model sets its own, which throws `InvalidTranslatableModelException` on write. Run the package's migrations on every connection that uses them.
+- The model and its translation rows must use one database connection, so they share a transaction and lock. Rows follow the model's connection (`Model::on('tenant')`) unless the translation model sets its own, which throws `InvalidTranslatableModelException` on write. The package declares its tables on the configured model's connection; declare them yourself for other connections that use them (see [Database tables](#database-tables)).
 
 ## Deleting models
 
@@ -526,11 +592,11 @@ The same rule as reading applies. Query scopes use the exact locale (the current
 
 | Database | `=` | `like` | Case-insensitive search |
 |---|---|---|---|
-| MySQL, MariaDB | case-insensitive with the default `utf8mb4_*_ci` collation | case-insensitive | `like` |
+| MySQL | case-insensitive with the default `utf8mb4_*_ci` collation | case-insensitive | `like` |
 | PostgreSQL | case-sensitive | case-sensitive | `ilike` |
 | SQLite | case-sensitive | case-insensitive for ASCII | `like` |
 
-On MySQL and MariaDB, JSON values are compared with the connection's collation, as table columns created on that connection are, so the storages agree. In queries, fallback works like reads: an empty string is a value and doesn't fall back.
+On MySQL, JSON values are compared with the connection's collation, as table columns created on that connection are, so the storages agree. In queries, fallback works like reads: an empty string is a value and doesn't fall back.
 
 **Numbers compare as numbers.** Table storage compares like its columns (an integer column compares numerically). JSON and shared storage compare by the stored JSON type: a JSON number compared with a number (`10`, `9.5` or a numeric string like `'10'`) compares numerically, and every other value compares as text. `orderByTranslation()` sorts JSON numbers numerically, before text values. So the storages agree for numeric data on every database:
 
@@ -570,9 +636,11 @@ Writes stay small:
 | Table | 1 insert + 1 upsert | 1 model update (`updated_at`) + 1 row lock + 1 upsert |
 | Shared | 1 insert + 1 upsert | 1 model update (`updated_at`) + 1 row lock + 1 upsert |
 
-A table-storage save writes one upsert for each set of changed attributes, so usually one for all changed locales. Removing every value of a locale adds one update and one delete. A shared-storage save writes one upsert for all set values and one delete for all removed values. Deleting a model costs one row lock and one delete per translation table. If the `translations` relation was loaded, it is reloaded after the write (one query), so the model shows exactly what is stored.
+With [translation states](#translation-states), a save adds one query to load the states (if not loaded) and one insert or update per changed locale whose state changes; the model's row is locked once per save, not again for each state. A table-storage save writes one upsert for each set of changed attributes, so usually one for all changed locales. Removing every value of a locale adds one update and one delete. A shared-storage save writes one upsert for all set values and one delete for all removed values. Deleting a model costs one row lock and one delete per translation table. If the `translations` relation was loaded, it is reloaded after the write (one query), so the model shows exactly what is stored.
 
-Unchanged values aren't written. Setting a value back to what is stored is no change at all. On MySQL and MariaDB an upsert can use up auto-increment values without inserting a row, so keep the translation table's default 64-bit `id()`.
+On SQLite, which has no row locks, each row lock is one more statement: a write that matches no row and takes the database's write lock (see [Read-modify-write](#read-modify-write)).
+
+Unchanged values aren't written. Setting a value back to what is stored is no change at all. On MySQL an upsert can use up auto-increment values without inserting a row, so keep the translation table's default 64-bit `id()`.
 
 **Don't constrain the eager-loaded relation** (`with(['translations' => fn ($q) => $q->where('locale_code', 'ka')])`). Translations are read from it, so locales left out would read as missing.
 
@@ -644,11 +712,7 @@ All three have the same API, so you can change a model's storage later without c
 
 Optional editorial metadata per translated locale: whether it is **outdated**, an optional **status** from your own enum, unpublished [drafts](#drafts) and [source fingerprints](#sources).
 
-```bash
-php artisan vendor:publish --tag=translations-config
-php artisan vendor:publish --tag=translations-migrations
-php artisan migrate
-```
+The states live in the package's `translation_states` table: enable it (`states.register_schema`), then generate and run its migration (see [Installation](#installation)).
 
 ```php
 use Tipi\Translations\Concerns\HasTranslationStates;
@@ -669,7 +733,7 @@ $wine->markOtherTranslationsOutdated('en');
 $wine->isTranslationOutdated('ka');            // true
 $wine->getTranslationState('ka')->outdated_at; // since when
 
-$wine->setTranslationStatus('ka', TranslationStatus::Reviewed); // config: translations.states.status_enum
+$wine->setTranslationStatus('ka', TranslationStatus::Reviewed); // config: states.status_enum
 $wine->markTranslationOutdated('ka');
 $wine->markTranslationCurrent('ka');
 ```
@@ -717,7 +781,7 @@ $wine->getTranslationSource('description', 'ka');
 
 A source describes one value. A save that changes a translation without setting its source forgets the old source, so an import or other code writing translations never inherits a fingerprint recorded for a different text.
 
-The states table is polymorphic, like shared storage: its `translatable_id` follows [`morph_key_type`](#model-keys-and-morph-types), and [`translations:prune-orphans`](#integrity-without-a-foreign-key) cleans up after deletes that bypass Eloquent.
+The states table is polymorphic, like shared storage: its `translatable_id` follows [`polymorphic.key_type`](#model-keys-and-morph-types), and [`translations:prune-orphans`](#integrity-without-a-foreign-key) cleans up after deletes that bypass Eloquent.
 
 ## Common mistakes and edge cases
 
@@ -730,47 +794,65 @@ The states table is polymorphic, like shared storage: its `translatable_id` foll
 - **Casting JSON translation columns** (`'name' => 'array'`) is unnecessary and should be removed: the trait reads and writes those columns itself.
 - **Locales removed from the registry.** Their stored data can't be read or written by locale (`LocaleNotFoundException`) but still appears in `getAllTranslations()`, so you can migrate or clean it up.
 - **Stale models.** A model shows what it loaded, like any Eloquent model, until it is saved or refreshed. Saving never overwrites other processes' locales or attributes. After a save, a JSON-storage model shows the merged columns, and a table-storage model with loaded `translations` reloads them.
-- **UUID or ULID keys** with shared storage or translation states: set [`morph_key_type`](#model-keys-and-morph-types) before running the migrations. Use `'string'` if your models mix key types.
+- **UUID or ULID keys** with shared storage or translation states: set [`polymorphic.key_type`](#model-keys-and-morph-types) before generating the migration. Use `'string'` if your models mix key types.
 - **Renaming a model class** with shared storage or states strands its rows unless the type is in the morph map. Map translatable models from the start.
 - **Bulk deletes** (`Model::query()->delete()`) skip the package: run `translations:prune-orphans` for shared storage and states.
 
 ## Configuration
 
-`config/translations.php` (publish with `--tag=translations-config`) configures the package's own tables:
+`config/tipi/translations.php` (publish with `--tag=translations-config`, read under `tipi.translations`) configures the package's own tables. Every group may be overridden partially: options you leave out keep the defaults, also with `php artisan config:cache`.
 
 ```php
 'shared' => [
-    'table' => 'translations',
-    'model' => \Tipi\Translations\Models\Translation::class, // or a subclass
+    'register_schema' => false,                               // true: declare the table with DB Schema
+    'model' => \Tipi\Translations\Models\Translation::class,   // or a subclass: its table and connection
 ],
 
-'morph_key_type' => null, // 'int', 'uuid', 'ulid' or 'string'; null follows Laravel's default
-
 'states' => [
-    'table' => 'translation_states',
+    'register_schema' => false,
     'model' => \Tipi\Translations\Models\TranslationState::class,
-    'status_enum' => null, // a backed enum class, e.g. App\Enums\TranslationStatus::class
+    'status_enum' => null,                                     // a backed enum class, e.g. App\Enums\TranslationStatus::class
+],
+
+'polymorphic' => [
+    'key_type' => null, // 'int', 'uuid', 'ulid' or 'string'; null follows Laravel's default
 ],
 ```
 
-The migrations read the table names and key type when they run. Everything else is declared on the model.
+The configuration is validated as a whole when it is first used (never while the application boots, and not at all by requests that only read JSON or table storage). Unknown keys and values of the wrong type throw `InvalidTranslationsConfigurationException` naming the key: nothing is cast, so `'register_schema' => 1` is an error, not `true`. Code that needs the configuration depends on its objects (`Config\TranslationsConfig` and its groups `SharedTableConfig`, `StatesConfig`, `PolymorphicConfig`, each bound in the container) instead of reading `config()`.
+
+## Public API
+
+Supported, and changed only in a new minor version before 1.0 (with an upgrade note):
+
+| Area | API |
+|---|---|
+| Models | `Attributes\Translatable`, `Contracts\TranslatableModel`, the traits `Concerns\HasJsonTranslations`, `HasTableTranslations`, `HasSharedTableTranslations` and `HasTranslationStates` with their public methods and query scopes, `Models\Translation`, `Models\TranslationState` |
+| Reading and fallback | `ResolvedTranslation`, `Contracts\FallbackPolicy`, `ContextFallbackPolicy` |
+| Validation and queries | `Rules\Translations`, `Support\TranslatableColumnGuard` (for `withoutGlobalScope()`) |
+| Configuration | `config/tipi/translations.php`, `Config\TranslationsConfig`, `SharedTableConfig`, `StatesConfig`, `PolymorphicConfig`, `Support\MorphKeyType` (cases, `translationSchema()`, `stateSchema()`) |
+| Schemas | `Schemas\TranslationColumns`, `Schemas\TranslationStateColumns`, `Schemas\MorphKeys\*MorphKey`, the concrete `Schemas\*KeyTranslationSchema` and `*KeyTranslationStateSchema` classes (to reference by class) |
+| Commands | `translations:prune-orphans` and its options |
+| Exceptions | everything in `Exceptions`, all implementing `TranslationException` |
+
+Everything marked `@internal` is not: the storage primitives and hooks the traits add to your models as protected methods, `TranslationLocales`, `Support\JsonTranslationSql`, `StringKeyMorphMany`, `TranslatableAttributes`, `Schemas\ConfiguredTable`, `Concerns\ValidatesConfiguration`, the command class, and `MorphKeyType`'s key checks. Don't call or override them.
 
 ## Development
 
 The suite needs the `pcntl`, `posix` and `pdo_sqlite` extensions, plus `pdo_mysql` and `pdo_pgsql` for those databases.
 
 ```bash
-composer check            # Pint + the suite on in-memory SQLite: the everyday check
+composer check             # Pint + the suite on in-memory SQLite: the everyday check
 
 docker compose up -d --wait
-composer check:all        # Pint + the suite on SQLite, MySQL, MariaDB and PostgreSQL
-composer test:pgsql       # one database: test:mysql, test:mariadb, test:pgsql
+composer check:all         # Pint + the suite on SQLite, SQLite 3.37, MySQL 8.4, PostgreSQL 15 and 18
+composer test:pgsql        # one engine: test:sqlite337, test:mysql, test:pgsql, test:pgsql18
 docker compose down
 ```
 
-`compose.yaml` starts MySQL 8.4, MariaDB 11 and PostgreSQL 16 on ports 33061 to 33063. To use other servers, set `TRANSLATIONS_TEST_DB` (`sqlite`, `mysql`, `mariadb` or `pgsql`) and `TRANSLATIONS_TEST_DB_HOST`, `_PORT`, `_DATABASE`, `_USERNAME` and `_PASSWORD`, then run `vendor/bin/pest`. Any other `TRANSLATIONS_TEST_DB` value is an error, and a test checks that the server reached is the one named.
+`compose.yaml` starts MySQL 8.4 (port 33071), PostgreSQL 15 (54325) and PostgreSQL 18 (54328), each with a `tipi_translations` database and the `tipi_translations_secondary` database of the `secondary` connection. `test:sqlite337` runs the suite in a Docker image whose PHP is linked against SQLite 3.37.2 (`tests/Support/sqlite337`). To use other servers, set `TRANSLATIONS_TEST_DB` (`sqlite`, `mysql` or `pgsql`) and `TRANSLATIONS_TEST_DB_HOST`, `_PORT`, `_DATABASE`, `_USERNAME` and `_PASSWORD`, then run `vendor/bin/pest`. Any other `TRANSLATIONS_TEST_DB` value is an error, and a test checks that the server reached is the one named and a supported version.
 
-The concurrency tests run writers in separate processes, so they are the only tests skipped on SQLite: an in-memory database can't be shared between processes. Everything else runs on every database, and nothing is skipped on MySQL, MariaDB or PostgreSQL. CI runs all four databases on every push.
+Every test starts from tables created the way an application creates them: migrations generated by `schema:generate` from the package schemas, Localization's schemas and the fixture schemas (`tests/Fixtures/Schemas`), then run with `migrate`. Nothing is skipped on any engine (`--fail-on-skipped`): the concurrency tests run writers in separate processes, on SQLite against a database file in WAL mode with Laravel's default `DEFERRED` transactions. Where SQLite's single writer makes a row-lock scenario impossible, SQLite variants assert what it does instead: `IMMEDIATE` transactions queue, `DEFERRED` ones fail whole and losing nothing, and a stale surrounding transaction is refused before the callback runs. CI runs every engine on every push.
 
 `vendor/bin/pest tests/Benchmarks` compares the storages on the configured database (`BENCH_MODELS` and `BENCH_NOISE` set the data size).
 

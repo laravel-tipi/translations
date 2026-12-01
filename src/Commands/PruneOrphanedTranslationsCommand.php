@@ -8,8 +8,7 @@ use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Query\Builder;
-use Tipi\Translations\Models\Translation;
-use Tipi\Translations\Models\TranslationState;
+use Tipi\Translations\Config\TranslationsConfig;
 use Tipi\Translations\Support\MorphKeyType;
 
 /**
@@ -18,6 +17,10 @@ use Tipi\Translations\Support\MorphKeyType;
  * behind only when models are deleted without Eloquent (query builder
  * deletes, raw SQL, cascades from other tables). Run it after such
  * deletes, or on a schedule.
+ *
+ * The command (translations:prune-orphans) is the public API, not the class.
+ *
+ * @internal
  */
 final class PruneOrphanedTranslationsCommand extends Command
 {
@@ -26,14 +29,11 @@ final class PruneOrphanedTranslationsCommand extends Command
 
     protected $description = 'Delete shared translations and translation states whose model no longer exists';
 
-    public function handle(): int
+    public function handle(TranslationsConfig $config): int
     {
-        $tables = [
-            Translation::modelClass(),
-            (string) config('translations.states.model', TranslationState::class),
-        ];
+        $keyType = $config->polymorphic->resolvedKeyType();
 
-        foreach ($tables as $class) {
+        foreach ([$config->shared->model, $config->states->model] as $class) {
             /** @var Model $rows */
             $rows = new $class;
 
@@ -42,14 +42,14 @@ final class PruneOrphanedTranslationsCommand extends Command
             }
 
             foreach ($rows->newQuery()->toBase()->distinct()->orderBy('translatable_type')->pluck('translatable_type') as $type) {
-                $this->prune($rows, (string) $type);
+                $this->prune($rows, (string) $type, $keyType);
             }
         }
 
         return self::SUCCESS;
     }
 
-    private function prune(Model $rows, string $type): void
+    private function prune(Model $rows, string $type, MorphKeyType $keyType): void
     {
         $owner = Relation::getMorphedModel($type) ?? $type;
         $table = $rows->getTable();
@@ -71,7 +71,7 @@ final class PruneOrphanedTranslationsCommand extends Command
 
         $connection = $rows->getConnection();
         $grammar = $connection->getQueryGrammar();
-        $ownerKey = MorphKeyType::configured()->ownerKeySql($connection, $grammar->wrap($model->getQualifiedKeyName()));
+        $ownerKey = $keyType->ownerKeySql($connection, $grammar->wrap($model->getQualifiedKeyName()));
 
         $orphans = $rows->newQuery()->toBase()
             ->where('translatable_type', $type)

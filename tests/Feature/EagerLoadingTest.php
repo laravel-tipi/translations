@@ -6,6 +6,9 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\LazyLoadingViolationException;
 use Tipi\Translations\Tests\Fixtures\Models\JsonArticle;
 use Tipi\Translations\Tests\Fixtures\Models\SharedArticle;
+use Tipi\Translations\Tests\Fixtures\Models\StatefulJsonArticle;
+use Tipi\Translations\Tests\Fixtures\Models\StatefulSharedArticle;
+use Tipi\Translations\Tests\Fixtures\Models\StatefulTableArticle;
 use Tipi\Translations\Tests\Fixtures\Models\TableArticle;
 use Tipi\Translations\Tests\Fixtures\Models\UntimedSharedArticle;
 
@@ -125,7 +128,8 @@ it('updates an existing model in a bounded number of queries', function (string 
 
     $queries = countQueries(fn () => $article->setTranslation('title', 'ka', 'ახალი')->setTranslation('title', 'de', 'Saperawi')->save());
 
-    expect($queries)->toBe($expected);
+    // Every storage locks the model's row once.
+    expect($queries)->toBe($expected + sqliteWriteLock());
 })->with([
     // Locked read of the column, then the update.
     'json' => [JsonArticle::class, 2],
@@ -138,10 +142,33 @@ it('updates an existing model in a bounded number of queries', function (string 
 it('deletes a model and its rows in a bounded number of queries', function (string $class, int $expected): void {
     $article = reload(article($class, ['en' => ['title' => 'Saperavi'], 'ka' => ['title' => 'საფერავი']]));
 
-    expect(countQueries(fn () => $article->delete()))->toBe($expected);
+    expect(countQueries(fn () => $article->delete()))->toBe($expected + ($class === JsonArticle::class ? 0 : sqliteWriteLock()));
 })->with([
     'json' => [JsonArticle::class, 1],
     // Lock the row, delete the translation rows, delete the row.
     'table' => [TableArticle::class, 3],
     'shared' => [SharedArticle::class, 3],
+]);
+
+it('locks the model once while saving translations and their states', function (string $class, int $expected): void {
+    $article = $class::with(['translationStates', ...($class === StatefulJsonArticle::class ? [] : ['translations'])])
+        ->findOrFail(article($class, ['en' => ['title' => 'Saperavi']])->getKey());
+
+    $this->travel(1)->minute();
+
+    $queries = countQueries(fn () => $article->fillTranslations([
+        'en' => ['title' => 'Saperavi 2020'],
+        'ka' => ['title' => 'საფერავი'],
+        'de' => ['title' => 'Saperawi'],
+    ])->save());
+
+    expect($queries)->toBe($expected + sqliteWriteLock())
+        ->and(reload($article)->getTranslationState('de'))->not->toBeNull();
+})->with([
+    // Locked read of the columns, the update, one insert per new state.
+    'json' => [StatefulJsonArticle::class, 4],
+    // Touch updated_at, lock the row, one upsert, reload the rows, one
+    // insert per new state: the states reuse the row lock of the save.
+    'table' => [StatefulTableArticle::class, 6],
+    'shared' => [StatefulSharedArticle::class, 6],
 ]);

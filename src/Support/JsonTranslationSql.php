@@ -26,7 +26,7 @@ final readonly class JsonTranslationSql
     {
         $this->driver = $connection->getDriverName();
 
-        if (! in_array($this->driver, ['sqlite', 'mysql', 'mariadb', 'pgsql'], true)) {
+        if (! in_array($this->driver, ['sqlite', 'mysql', 'pgsql'], true)) {
             throw new LogicException("Querying JSON translations is not supported on the [{$this->driver}] database driver.");
         }
     }
@@ -47,7 +47,7 @@ final readonly class JsonTranslationSql
             // Ubuntu 24.04) ends a quoted path label at the first `"` and
             // ignores escapes, so such a locale would match nothing.
             'sqlite' => ["(select value from json_each({$column}) where key = ?)", [$locale]],
-            'mysql', 'mariadb' => ["nullif(json_extract({$column}, ?), json_extract('null', '$'))", [$path]],
+            'mysql' => ["nullif(json_extract({$column}, ?), json_extract('null', '$'))", [$path]],
             default => ["nullif(({$column})::jsonb -> (?)::text, 'null'::jsonb)", [$locale]],
         };
     }
@@ -61,7 +61,7 @@ final readonly class JsonTranslationSql
     {
         return match ($this->driver) {
             'sqlite' => "json_extract({$column}, '$')",
-            'mysql', 'mariadb' => "nullif(json_extract({$column}, '$'), json_extract('null', '$'))",
+            'mysql' => "nullif(json_extract({$column}, '$'), json_extract('null', '$'))",
             default => "nullif(({$column})::jsonb, 'null'::jsonb)",
         };
     }
@@ -116,7 +116,7 @@ final readonly class JsonTranslationSql
     {
         return match ($this->driver) {
             'sqlite' => "typeof({$value}) in ('integer', 'real')",
-            'mysql', 'mariadb' => "json_type({$value}) in ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')",
+            'mysql' => "json_type({$value}) in ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')",
             default => "jsonb_typeof({$value}) = 'number'",
         };
     }
@@ -125,7 +125,7 @@ final readonly class JsonTranslationSql
     {
         return match ($this->driver) {
             'sqlite' => $value,
-            'mysql', 'mariadb' => "cast(json_unquote({$value}) as decimal(65, 30))",
+            'mysql' => "cast(json_unquote({$value}) as decimal(65, 30))",
             default => "({$value} #>> '{}')::numeric",
         };
     }
@@ -141,8 +141,8 @@ final readonly class JsonTranslationSql
 
     /**
      * The value as text: strings unquoted, other values as JSON. On MySQL
-     * and MariaDB in the connection's collation, so JSON values compare
-     * and sort like text columns.
+     * in the connection's collation, so JSON values compare and sort like
+     * text columns.
      */
     public function text(string $value): string
     {

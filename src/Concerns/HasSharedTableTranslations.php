@@ -10,11 +10,11 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Support\Collection as BaseCollection;
 use JsonException;
+use Tipi\Translations\Config\SharedTableConfig;
 use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
 use Tipi\Translations\Exceptions\MalformedTranslationsException;
 use Tipi\Translations\Models\Translation;
 use Tipi\Translations\Support\JsonTranslationSql;
-use Tipi\Translations\Support\MorphKeyType;
 use Tipi\Translations\Support\TranslatableAttributes;
 
 /**
@@ -68,7 +68,7 @@ trait HasSharedTableTranslations
      */
     public function translations(): MorphMany
     {
-        return $this->translationMorphMany(Translation::modelClass());
+        return $this->translationMorphMany(resolve(SharedTableConfig::class)->model);
     }
 
     protected function storedTranslation(string $attribute, string $locale): mixed
@@ -195,17 +195,11 @@ trait HasSharedTableTranslations
      */
     protected function pluckTranslationValues(Builder $query, string $attribute, array $locales, string $key): BaseCollection
     {
-        $parts = [];
-        $bindings = [];
-
-        foreach ($locales as $locale) {
-            [$sql, $partBindings] = $this->sharedTranslationSql($query, $attribute, $locale, raw: true);
-            $parts[] = $sql;
-            array_push($bindings, ...$partBindings);
-        }
-
+        [$value, $bindings] = self::coalesceTranslationSql(array_map(
+            fn (string $locale): array => $this->sharedTranslationSql($query, $attribute, $locale, raw: true),
+            $locales,
+        ));
         $grammar = $query->getQuery()->getGrammar();
-        $value = count($parts) === 1 ? $parts[0] : 'coalesce('.implode(', ', $parts).')';
 
         return $query->toBase()
             ->select($key.' as tipi_translation_key')
@@ -241,7 +235,7 @@ trait HasSharedTableTranslations
         $related = $relation->getRelated();
 
         $column = $grammar->wrap($related->qualifyColumn('value'));
-        $owner = MorphKeyType::configured()->ownerKeySql($connection, $grammar->wrap($this->getQualifiedKeyName()));
+        $owner = $this->translationMorphKeyType()->ownerKeySql($connection, $grammar->wrap($this->getQualifiedKeyName()));
 
         $value = $connection->query()
             ->from($related->getTable())

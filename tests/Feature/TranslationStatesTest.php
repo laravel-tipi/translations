@@ -71,7 +71,7 @@ it('removes the state of a locale whose translations are removed', function (str
 })->with('stateful storages');
 
 it('sets a status from the configured enum', function (string $class): void {
-    config()->set('translations.states.status_enum', TranslationStatus::class);
+    test()->configureTranslations(['states.status_enum' => TranslationStatus::class]);
 
     $article = article($class, ['en' => ['title' => 'Saperavi']]);
 
@@ -85,13 +85,12 @@ it('sets a status from the configured enum', function (string $class): void {
 })->with('stateful storages');
 
 it('rejects statuses that are not configured', function (string $class, ?string $enum, string $message): void {
-    config()->set('translations.states.status_enum', $enum);
+    test()->configureTranslations(['states.status_enum' => $enum]);
 
     article($class, ['en' => ['title' => 'Saperavi']])->setTranslationStatus('en', OtherStatus::Done);
 })->with('stateful storages')->with([
     'no enum' => [null, 'statuses are not configured'],
     'other enum' => [TranslationStatus::class, 'expected an instance of'],
-    'not an enum' => [stdClass::class, 'must be a backed enum class'],
 ])->throws(InvalidTranslatableModelException::class);
 
 it('keeps states on soft delete and removes them on force delete', function (string $class): void {

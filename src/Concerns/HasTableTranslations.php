@@ -209,17 +209,11 @@ trait HasTableTranslations
      */
     protected function pluckTranslationValues(Builder $query, string $attribute, array $locales, string $key): BaseCollection
     {
-        $parts = [];
-        $bindings = [];
-
-        foreach ($locales as $locale) {
-            [$sql, $partBindings] = $this->translationValueSql($query, $attribute, $locale);
-            $parts[] = $sql;
-            array_push($bindings, ...$partBindings);
-        }
-
+        [$value, $bindings] = self::coalesceTranslationSql(array_map(
+            fn (string $locale): array => $this->translationValueSql($query, $attribute, $locale),
+            $locales,
+        ));
         $grammar = $query->getQuery()->getGrammar();
-        $value = count($parts) === 1 ? $parts[0] : 'coalesce('.implode(', ', $parts).')';
         $row = $this->translations()->getRelated()->newInstance();
 
         return $query->toBase()

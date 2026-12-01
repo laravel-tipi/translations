@@ -6,7 +6,6 @@ namespace Tipi\Translations\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
-use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
 
 /**
  * One translated value of shared table storage: one attribute of one
@@ -14,6 +13,9 @@ use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
  *
  * Rows are written by the translatable models; use this model to read
  * them across models (reports, exports), not to change them.
+ *
+ * Extend it and set [tipi.translations.shared.model] to use another table
+ * or connection: the package reads, writes and declares the model's table.
  *
  * @property string $translatable_type
  * @property int|string $translatable_id
@@ -23,12 +25,9 @@ use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
  */
 class Translation extends Model
 {
-    protected $guarded = [];
+    protected $table = 'translations';
 
-    public function getTable(): string
-    {
-        return (string) config('translations.shared.table', 'translations');
-    }
+    protected $guarded = [];
 
     /**
      * @return MorphTo<Model, $this>
@@ -36,22 +35,6 @@ class Translation extends Model
     public function translatable(): MorphTo
     {
         return $this->morphTo();
-    }
-
-    /**
-     * The configured translation model.
-     *
-     * @return class-string<Translation>
-     */
-    public static function modelClass(): string
-    {
-        $model = config('translations.shared.model', self::class);
-
-        if (! is_string($model) || ! is_a($model, self::class, true)) {
-            throw InvalidTranslatableModelException::invalidConfiguration('[translations.shared.model] must extend '.self::class);
-        }
-
-        return $model;
     }
 
     protected function casts(): array

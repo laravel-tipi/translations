@@ -35,14 +35,9 @@ final class InvalidTranslatableModelException extends LogicException implements 
         ));
     }
 
-    public static function invalidConfiguration(string $reason): self
-    {
-        return new self("Invalid translations configuration: {$reason}.");
-    }
-
     public static function unsupportedKey(string $model, string $reason): self
     {
-        return new self("Model [{$model}] cannot use the polymorphic translation tables: {$reason}. See [translations.morph_key_type].");
+        return new self("Model [{$model}] cannot use the polymorphic translation tables: {$reason}. See [tipi.translations.polymorphic.key_type].");
     }
 
     public static function connectionMismatch(string $model, string $related, string $connection, string $relatedConnection): self

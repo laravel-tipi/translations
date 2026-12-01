@@ -6,6 +6,7 @@ use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
+use Tipi\Translations\Exceptions\TranslationLockException;
 use Tipi\Translations\Models\Translation;
 use Tipi\Translations\Models\TranslationState;
 use Tipi\Translations\Tests\Fixtures\Models\CastArticle;
@@ -29,11 +30,34 @@ use Tipi\Translations\Tests\TestCase;
  */
 
 beforeEach(function (): void {
-    // The only skip: the same tests run on MySQL, MariaDB and PostgreSQL.
+    // An in-memory database cannot be shared between processes: SQLite
+    // runs these tests on a database file in WAL mode, with Laravel's
+    // default DEFERRED transactions, where readers never block writers.
     if (TestCase::databaseDriver() === 'sqlite') {
-        $this->markTestSkipped('An in-memory SQLite database cannot be shared between processes.');
+        $this->sqliteFile = TestCase::temporaryDirectory().'/concurrency.sqlite';
+        touch($this->sqliteFile);
+
+        useSqliteTransactionMode('DEFERRED');
+
+        $this->migrate($this->generateMigrations());
     }
 });
+
+/**
+ * Reconnect to the test's SQLite database file with a transaction mode.
+ */
+function useSqliteTransactionMode(string $mode): void
+{
+    config(['database.connections.testing' => [
+        ...TestCase::connection('testing'),
+        'database' => test()->sqliteFile,
+        'transaction_mode' => $mode,
+        'busy_timeout' => 20000,
+        'journal_mode' => 'wal',
+    ]]);
+
+    DB::purge('testing');
+}
 
 /**
  * Run each writer in its own process. A writer receives a $sync callback
@@ -351,40 +375,115 @@ it('writes many models sharing one table at the same time without deadlocks', fu
     expect($class::query()->count())->toBe(12 + 4 * 12);
 })->with(['json' => JsonArticle::class, 'table' => TableArticle::class, 'shared' => SharedArticle::class]);
 
-it('recovers from a deadlock between transactions saving two models in opposite order', function (string $class): void {
-    $first = article($class, ['en' => ['title' => 'First']])->getKey();
-    $second = article($class, ['en' => ['title' => 'Second']])->getKey();
-    $attempts = sys_get_temp_dir().'/tipi-attempts-'.bin2hex(random_bytes(4));
+/*
+ | Row locks: MySQL and PostgreSQL let writers of different rows run at the
+ | same time, so transactions can deadlock and read snapshots can go stale.
+ | SQLite with IMMEDIATE transactions has one writer at a time: the same
+ | transactions wait for each other instead, which the SQLite variants
+ | assert.
+ */
 
-    $writer = fn (array $keys, string $locale): Closure => function (Closure $sync) use ($class, $keys, $locale, $attempts): void {
-        $synced = false;
+if (TestCase::databaseDriver() !== 'sqlite') {
+    it('recovers from a deadlock between transactions saving two models in opposite order', function (string $class): void {
+        $first = article($class, ['en' => ['title' => 'First']])->getKey();
+        $second = article($class, ['en' => ['title' => 'Second']])->getKey();
+        $attempts = sys_get_temp_dir().'/tipi-attempts-'.bin2hex(random_bytes(4));
 
-        // Laravel retries the closure when the database reports a
-        // deadlock; every attempt starts from fresh copies.
-        DB::transaction(function () use ($class, $keys, $locale, $sync, &$synced, $attempts): void {
-            file_put_contents($attempts, '.', FILE_APPEND);
+        $writer = fn (array $keys, string $locale): Closure => function (Closure $sync) use ($class, $keys, $locale, $attempts): void {
+            $synced = false;
 
-            foreach ($keys as $position => $key) {
-                $class::query()->findOrFail($key)->setTranslation('title', $locale, "{$locale} {$key}")->save();
+            // Laravel retries the closure when the database reports a
+            // deadlock; every attempt starts from fresh copies.
+            DB::transaction(function () use ($class, $keys, $locale, $sync, &$synced, $attempts): void {
+                file_put_contents($attempts, '.', FILE_APPEND);
 
-                if ($position === 0 && ! $synced) {
-                    $synced = true;
-                    $sync();
+                foreach ($keys as $position => $key) {
+                    $class::query()->findOrFail($key)->setTranslation('title', $locale, "{$locale} {$key}")->save();
+
+                    if ($position === 0 && ! $synced) {
+                        $synced = true;
+                        $sync();
+                    }
                 }
+            }, attempts: 3);
+        };
+
+        $errors = concurrently([$writer([$first, $second], 'ka'), $writer([$second, $first], 'de')]);
+        $tries = strlen((string) file_get_contents($attempts));
+        unlink($attempts);
+
+        expect($errors)->toBe([null, null])
+            ->and($tries)->toBeGreaterThan(2)
+            ->and($class::query()->findOrFail($first)->getTranslations('ka'))->toBe(['title' => "ka {$first}"])
+            ->and($class::query()->findOrFail($first)->getTranslations('de'))->toBe(['title' => "de {$first}"])
+            ->and($class::query()->findOrFail($second)->getTranslatedLocales())->toEqualCanonicalizing(['en', 'ka', 'de']);
+    })->with(['json' => JsonArticle::class, 'table' => TableArticle::class, 'shared' => SharedArticle::class]);
+} else {
+    it('serializes IMMEDIATE transactions saving two models in opposite order (SQLite)', function (string $class): void {
+        useSqliteTransactionMode('IMMEDIATE');
+
+        $first = article($class, ['en' => ['title' => 'First']])->getKey();
+        $second = article($class, ['en' => ['title' => 'Second']])->getKey();
+        $attempts = sys_get_temp_dir().'/tipi-attempts-'.bin2hex(random_bytes(4));
+
+        $writer = fn (array $keys, string $locale): Closure => function (Closure $sync) use ($class, $keys, $locale, $attempts): void {
+            $sync();
+
+            DB::transaction(function () use ($class, $keys, $locale, $attempts): void {
+                file_put_contents($attempts, '.', FILE_APPEND);
+
+                foreach ($keys as $key) {
+                    $class::query()->findOrFail($key)->setTranslation('title', $locale, "{$locale} {$key}")->save();
+                    usleep(100_000);
+                }
+            }, attempts: 3);
+        };
+
+        $errors = concurrently([$writer([$first, $second], 'ka'), $writer([$second, $first], 'de')]);
+        $tries = strlen((string) file_get_contents($attempts));
+        unlink($attempts);
+
+        // No deadlock, so no retry: the second transaction waited.
+        expect($errors)->toBe([null, null])
+            ->and($tries)->toBe(2)
+            ->and($class::query()->findOrFail($first)->getTranslatedLocales())->toEqualCanonicalizing(['en', 'ka', 'de'])
+            ->and($class::query()->findOrFail($second)->getTranslatedLocales())->toEqualCanonicalizing(['en', 'ka', 'de']);
+    })->with(['json' => JsonArticle::class, 'table' => TableArticle::class, 'shared' => SharedArticle::class]);
+
+    it('fails conflicting DEFERRED transactions whole, losing no write (SQLite)', function (string $class): void {
+        $first = article($class, ['en' => ['title' => 'First']])->getKey();
+        $second = article($class, ['en' => ['title' => 'Second']])->getKey();
+
+        // A DEFERRED transaction that read cannot wait for the write lock:
+        // SQLite refuses it at once, and Laravel's immediate retries can
+        // all fail while the other transaction still writes.
+        $writer = fn (array $keys, string $locale): Closure => function (Closure $sync) use ($class, $keys, $locale): void {
+            $sync();
+
+            DB::transaction(function () use ($class, $keys, $locale): void {
+                foreach ($keys as $key) {
+                    $class::query()->findOrFail($key)->setTranslation('title', $locale, "{$locale} {$key}")->save();
+                    usleep(100_000);
+                }
+            });
+        };
+
+        $errors = concurrently([$writer([$first, $second], 'ka'), $writer([$second, $first], 'de')]);
+
+        expect(array_filter($errors))->not->toBeEmpty();
+
+        foreach (['ka' => $errors[0], 'de' => $errors[1]] as $locale => $error) {
+            $stored = [$class::query()->findOrFail($first)->getTranslation('title', $locale), $class::query()->findOrFail($second)->getTranslation('title', $locale)];
+
+            // Each transaction is either stored whole or not at all.
+            expect($stored)->toBe($error === null ? ["{$locale} {$first}", "{$locale} {$second}"] : [null, null]);
+
+            if ($error !== null) {
+                expect($error)->toStartWith(DeadlockException::class);
             }
-        }, attempts: 3);
-    };
-
-    $errors = concurrently([$writer([$first, $second], 'ka'), $writer([$second, $first], 'de')]);
-    $tries = strlen((string) file_get_contents($attempts));
-    unlink($attempts);
-
-    expect($errors)->toBe([null, null])
-        ->and($tries)->toBeGreaterThan(2)
-        ->and($class::query()->findOrFail($first)->getTranslations('ka'))->toBe(['title' => "ka {$first}"])
-        ->and($class::query()->findOrFail($first)->getTranslations('de'))->toBe(['title' => "de {$first}"])
-        ->and($class::query()->findOrFail($second)->getTranslatedLocales())->toEqualCanonicalizing(['en', 'ka', 'de']);
-})->with(['json' => JsonArticle::class, 'table' => TableArticle::class, 'shared' => SharedArticle::class]);
+        }
+    })->with(['json' => JsonArticle::class, 'table' => TableArticle::class, 'shared' => SharedArticle::class]);
+}
 
 /*
  | lockTranslationsForUpdate(): read-modify-write without lost updates.
@@ -444,45 +543,109 @@ it('lets exactly one of two compare-and-set writers win', function (string $clas
     expect(reload($article)->getTranslation('title', 'ka'))->toBe($winner);
 })->with('concurrent models');
 
-it('never decides from a stale snapshot of a surrounding transaction', function (string $class): void {
-    $article = article($class, ['en' => ['title' => 'Saperavi']]);
+if (TestCase::databaseDriver() !== 'sqlite') {
+    it('never decides from a stale snapshot of a surrounding transaction', function (string $class): void {
+        $article = article($class, ['en' => ['title' => 'Saperavi']]);
 
-    $errors = concurrently([
-        function (Closure $sync) use ($class, $article): void {
-            DB::transaction(function () use ($sync, $class, $article): void {
-                // A plain read first: on MySQL and MariaDB it fixes the
-                // transaction's snapshot before the other writer commits.
-                $copy = $class::query()->findOrFail($article->getKey());
-                $copy->getAllTranslations();
+        $errors = concurrently([
+            function (Closure $sync) use ($class, $article): void {
+                DB::transaction(function () use ($sync, $class, $article): void {
+                    // A plain read first: on MySQL and MariaDB it fixes the
+                    // transaction's snapshot before the other writer commits.
+                    $copy = $class::query()->findOrFail($article->getKey());
+                    $copy->getAllTranslations();
 
+                    $sync();
+                    $sync();
+
+                    $seen = $copy->lockTranslationsForUpdate(fn ($model) => $model->getTranslation('title', 'ka'));
+
+                    if ($seen !== 'საფერავი') {
+                        throw new RuntimeException('Read a stale value: '.var_export($seen, true));
+                    }
+                });
+            },
+            function (Closure $sync) use ($class, $article): void {
                 $sync();
+                $class::query()->findOrFail($article->getKey())->setTranslation('title', 'ka', 'საფერავი')->save();
                 $sync();
+            },
+        ]);
 
-                $seen = $copy->lockTranslationsForUpdate(fn ($model) => $model->getTranslation('title', 'ka'));
+        // The locking read sees the committed value.
+        expect($errors)->toBe([null, null]);
+    })->with('concurrent models');
+} else {
+    it('lets no writer commit inside a surrounding transaction with IMMEDIATE transactions (SQLite)', function (string $class): void {
+        useSqliteTransactionMode('IMMEDIATE');
 
-                if ($seen !== 'საფერავი') {
-                    throw new RuntimeException('Read a stale value: '.var_export($seen, true));
-                }
-            });
-        },
-        function (Closure $sync) use ($class, $article): void {
-            $sync();
-            $class::query()->findOrFail($article->getKey())->setTranslation('title', 'ka', 'საფერავი')->save();
-            $sync();
-        },
-    ]);
+        $article = article($class, ['en' => ['title' => 'Saperavi']]);
 
-    // MySQL and PostgreSQL read the committed value. MariaDB's snapshot
-    // isolation refuses the locking read instead, with a deadlock error
-    // that rolls the transaction back, so it can be retried.
-    expect($errors[1])->toBeNull()
-        ->and($errors[0] === null || str_contains($errors[0], 'Record has changed since last read'))->toBeTrue();
+        $errors = concurrently([
+            function (Closure $sync) use ($class, $article): void {
+                DB::transaction(function () use ($sync, $class, $article): void {
+                    $copy = $class::query()->findOrFail($article->getKey());
+                    $copy->getAllTranslations();
 
-    if ($errors[0] !== null) {
-        expect($errors[0])->toStartWith(DeadlockException::class)
-            ->and(TestCase::databaseDriver())->toBe('mariadb');
-    }
-})->with('concurrent models');
+                    $sync();
+                    usleep(300_000);
+
+                    // The other writer waits for this transaction: what
+                    // the callback sees is still what is stored.
+                    $seen = $copy->lockTranslationsForUpdate(fn ($model) => $model->getTranslation('title', 'ka'));
+
+                    if ($seen !== null) {
+                        throw new RuntimeException('Another writer committed inside the transaction: '.var_export($seen, true));
+                    }
+                });
+            },
+            function (Closure $sync) use ($class, $article): void {
+                $sync();
+                $class::query()->findOrFail($article->getKey())->setTranslation('title', 'ka', 'საფერავი')->save();
+            },
+        ]);
+
+        expect($errors)->toBe([null, null])
+            ->and(reload($article)->getTranslation('title', 'ka'))->toBe('საფერავი');
+    })->with('concurrent models');
+
+    it('refuses to decide from a stale snapshot of a surrounding DEFERRED transaction (SQLite)', function (string $class): void {
+        $article = article($class, ['en' => ['title' => 'Saperavi']]);
+        $calls = TestCase::temporaryDirectory().'/callback-calls';
+
+        $errors = concurrently([
+            function (Closure $sync) use ($class, $article, $calls): void {
+                DB::transaction(function () use ($sync, $class, $article, $calls): void {
+                    // A plain read fixes the transaction's WAL snapshot
+                    // before the other writer commits.
+                    $copy = $class::query()->findOrFail($article->getKey());
+                    $copy->getAllTranslations();
+
+                    $sync();
+                    $sync();
+
+                    $copy->lockTranslationsForUpdate(function ($model) use ($calls): void {
+                        file_put_contents($calls, var_export($model->getTranslation('title', 'ka'), true));
+                        $model->setTranslation('title', 'de', 'Saperawi');
+                    });
+                });
+            },
+            function (Closure $sync) use ($class, $article): void {
+                $sync();
+                $class::query()->findOrFail($article->getKey())->setTranslation('title', 'ka', 'საფერავი')->save();
+                $sync();
+            },
+        ]);
+
+        // Refused before the callback ran, instead of handing it a value
+        // that is no longer stored.
+        expect($errors[0])->toStartWith(TranslationLockException::class)
+            ->and($errors[1])->toBeNull()
+            ->and($calls)->not->toBeFile()
+            ->and(reload($article)->getTranslations('ka'))->toBe(['title' => 'საფერავი'])
+            ->and(reload($article)->getTranslations('de'))->toBe([]);
+    })->with('concurrent models');
+}
 
 /*
  | Drafts and sources (HasTranslationStates) merge like translations.

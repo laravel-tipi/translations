@@ -11,16 +11,19 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
 use InvalidArgumentException;
 use LogicException;
 use Stringable;
 use Throwable;
 use Tipi\Support\Locale;
+use Tipi\Translations\Config\PolymorphicConfig;
 use Tipi\Translations\Contracts\TranslatableModel;
 use Tipi\Translations\Exceptions\AttributeNotTranslatableException;
 use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
 use Tipi\Translations\Exceptions\MissingTranslationException;
+use Tipi\Translations\Exceptions\TranslationLockException;
 use Tipi\Translations\ResolvedTranslation;
 use Tipi\Translations\Support\MorphKeyType;
 use Tipi\Translations\Support\StringKeyMorphMany;
@@ -85,12 +88,21 @@ trait HasTranslations
      */
     private bool $translationOwnerInserted = false;
 
+    /**
+     * Whether the save in progress holds the model's row locked already:
+     * its transaction keeps the lock, so later writes of the same save
+     * (translation states) do not lock it again.
+     */
+    private bool $translationOwnerLocked = false;
+
     /*
      | Storage primitives, implemented by the storage traits.
      */
 
     /**
      * The stored value, ignoring unsaved changes. Null when missing.
+     *
+     * @internal
      */
     abstract protected function storedTranslation(string $attribute, string $locale): mixed;
 
@@ -98,12 +110,16 @@ trait HasTranslations
      * Every stored non-null value, ignoring unsaved changes.
      *
      * @return array<string, array<string, mixed>> locale => attribute => value
+     *
+     * @internal
      */
     abstract protected function storedTranslations(): array;
 
     /**
      * Whether the attribute's data is available for serialization (for
      * example, not left out by a select()).
+     *
+     * @internal
      */
     abstract protected function translationIsLoaded(string $attribute): bool;
 
@@ -112,6 +128,8 @@ trait HasTranslations
      * "updating" listeners ran and before the row is written.
      *
      * @param  array<string, array<string, mixed>>  $changes
+     *
+     * @internal
      */
     abstract protected function prepareTranslationWrite(array $changes): void;
 
@@ -120,6 +138,8 @@ trait HasTranslations
      * or "updated" listeners run.
      *
      * @param  array<string, array<string, mixed>>  $changes
+     *
+     * @internal
      */
     abstract protected function writeTranslations(array $changes): void;
 
@@ -129,6 +149,8 @@ trait HasTranslations
      *
      * @param  Builder<static>  $query
      * @return array{0: string, 1: list<mixed>}
+     *
+     * @internal
      */
     abstract protected function translationValueSql(Builder $query, string $attribute, string $locale): array;
 
@@ -138,6 +160,8 @@ trait HasTranslations
      * @param  Builder<static>  $query
      * @param  array{0: string, 1: list<mixed>}  $value
      * @return array{0: string, 1: list<mixed>}
+     *
+     * @internal
      */
     abstract protected function compareTranslationSql(Builder $query, array $value, string $operator, string|int|float $operand): array;
 
@@ -148,6 +172,8 @@ trait HasTranslations
      * @param  Builder<static>  $query
      * @param  array{0: string, 1: list<mixed>}  $value
      * @return array{0: string, 1: list<mixed>}
+     *
+     * @internal
      */
     abstract protected function orderTranslationSql(Builder $query, array $value, string $direction): array;
 
@@ -158,11 +184,15 @@ trait HasTranslations
      * @param  Builder<static>  $query
      * @param  non-empty-list<string>  $locales
      * @return Collection<array-key, mixed>
+     *
+     * @internal
      */
     abstract protected function pluckTranslationValues(Builder $query, string $attribute, array $locales, string $key): Collection;
 
     /**
      * @param  Builder<static>  $query
+     *
+     * @internal
      */
     abstract protected function eagerLoadTranslations(Builder $query): void;
 
@@ -171,6 +201,8 @@ trait HasTranslations
      * with the model.
      *
      * @return list<string>
+     *
+     * @internal
      */
     abstract protected function translationRowRelations(): array;
 
@@ -178,6 +210,8 @@ trait HasTranslations
      * Read the stored translations again with locking reads, replacing
      * what the model loaded. Called with the model's row locked, inside a
      * transaction.
+     *
+     * @internal
      */
     abstract protected function reloadTranslationsForUpdate(): void;
 
@@ -472,7 +506,8 @@ trait HasTranslations
      */
     public function save(array $options = []): bool
     {
-        $stateChanges = method_exists($this, 'pendingTranslationStateChanges') ? $this->pendingTranslationStateChanges() : [];
+        $states = $this->usesTranslationStates();
+        $stateChanges = $states ? $this->pendingTranslationStateChanges() : [];
 
         if ($this->translationChanges === [] && $stateChanges === [] && ! $this->hasListenersBeforeWrite()) {
             return parent::save($options);
@@ -483,11 +518,11 @@ trait HasTranslations
         $this->translationSaveDepth++;
 
         try {
-            return $this->getConnection()->transaction(function () use ($options): bool {
+            return $this->getConnection()->transaction(function () use ($options, $states): bool {
                 $saved = parent::save($options);
 
                 // Drafts and sources (HasTranslationStates), in the same transaction.
-                if ($saved && method_exists($this, 'writeTranslationStateChanges')) {
+                if ($saved && $states) {
                     $this->writeTranslationStateChanges();
                 }
 
@@ -496,7 +531,7 @@ trait HasTranslations
         } catch (Throwable $exception) {
             $this->restoreAfterFailedSave($before, $logged);
 
-            if (method_exists($this, 'restoreTranslationStateChanges')) {
+            if ($states) {
                 $this->restoreTranslationStateChanges($stateChanges);
             }
 
@@ -504,6 +539,7 @@ trait HasTranslations
         } finally {
             if (--$this->translationSaveDepth === 0) {
                 $this->translationWriteLog = [];
+                $this->translationOwnerLocked = false;
             }
         }
     }
@@ -534,15 +570,17 @@ trait HasTranslations
             throw new LogicException('Translations of a model that is not saved yet cannot be locked.');
         }
 
-        $states = in_array(HasTranslationStates::class, class_uses_recursive(static::class), true);
+        $states = $this->usesTranslationStates();
 
         if ($this->translationChanges !== [] || ($states && $this->pendingTranslationStateChanges() !== [])) {
             throw new LogicException('Save or discard the unsaved translation changes before locking the translations.');
         }
 
+        $surrounded = $this->getConnection()->transactionLevel() > 0;
+
         try {
-            return $this->getConnection()->transaction(function () use ($callback, $states): mixed {
-                if (! $this->lockTranslationOwner()) {
+            return $this->getConnection()->transaction(function () use ($callback, $states, $surrounded): mixed {
+                if (! $this->lockTranslationOwnerForReading($surrounded)) {
                     throw (new ModelNotFoundException)->setModel(static::class, [$this->getKey()]);
                 }
 
@@ -672,6 +710,10 @@ trait HasTranslations
     {
         if ($event === 'created' || $event === 'updated') {
             $this->translationOwnerInserted = $event === 'created';
+
+            if ($event === 'created') {
+                $this->markTranslationOwnerLocked();
+            }
 
             try {
                 $this->storeTranslationWrite();
@@ -879,6 +921,9 @@ trait HasTranslations
         return $this->storedTranslation($attribute, $locale);
     }
 
+    /**
+     * @internal
+     */
     protected function translationLocales(): TranslationLocales
     {
         return app(TranslationLocales::class);
@@ -964,7 +1009,7 @@ trait HasTranslations
             $this->translationWriteLog[] = $changes;
         }
 
-        if (method_exists($this, 'syncTranslationStates')) {
+        if ($this->usesTranslationStates()) {
             $this->syncTranslationStates($changes);
         }
     }
@@ -976,7 +1021,7 @@ trait HasTranslations
     {
         $relations = $this->translationRowRelations();
 
-        if (in_array(HasTranslationStates::class, class_uses_recursive(static::class), true)) {
+        if ($this->usesTranslationStates()) {
             $relations[] = 'translationStates';
         }
 
@@ -1016,6 +1061,8 @@ trait HasTranslations
      */
     private function lockTranslationOwner(): bool
     {
+        $this->lockSqliteForWriting();
+
         return $this->newQueryWithoutScopes()
             ->whereKey($this->getKeyForSaveQuery())
             ->toBase()
@@ -1024,20 +1071,79 @@ trait HasTranslations
     }
 
     /**
+     * lockTranslationOwner() for lockTranslationsForUpdate(): on SQLite, a
+     * surrounding transaction whose snapshot is stale cannot take the write
+     * lock, and is refused before anything is read.
+     */
+    private function lockTranslationOwnerForReading(bool $surrounded): bool
+    {
+        try {
+            return $this->lockTranslationOwner();
+        } catch (QueryException $exception) {
+            if ($surrounded && $this->getConnection()->getDriverName() === 'sqlite' && in_array($exception->errorInfo[1] ?? null, [5, 6], true)) {
+                throw new TranslationLockException(static::class, $this->getKey(), $exception);
+            }
+
+            throw $exception;
+        }
+    }
+
+    /**
+     * SQLite has no row locks, and its transactions begin as readers
+     * (DEFERRED, Laravel's default): a read inside one may see a snapshot
+     * that another connection has changed since. A write that matches no
+     * row takes the database's write lock first, so what is read next is
+     * current. When the snapshot is already stale (WAL mode), or a reader
+     * waits on this one (rollback journal), it fails with SQLITE_BUSY
+     * instead, before anything is read. Other databases lock rows.
+     */
+    private function lockSqliteForWriting(): void
+    {
+        if ($this->getConnection()->getDriverName() !== 'sqlite') {
+            return;
+        }
+
+        $key = $this->getKeyName();
+
+        $this->newQueryWithoutScopes()->toBase()->whereRaw('0 = 1')->update([$key => $this->getConnection()->raw($this->getConnection()->getQueryGrammar()->wrap($key))]);
+    }
+
+    /**
      * Before translation rows are added: lock the model's row, or fail
      * when it was deleted meanwhile, as a foreign key would.
+     *
+     * @internal
      */
     protected function lockTranslationOwnerOrFail(): void
     {
         // An insert locks the new row; an update may have matched no row.
-        if (! $this->translationOwnerInserted && ! $this->lockTranslationOwner()) {
+        if ($this->translationOwnerInserted || $this->translationOwnerLocked) {
+            return;
+        }
+
+        if (! $this->lockTranslationOwner()) {
             throw (new ModelNotFoundException)->setModel(static::class, [$this->getKey()]);
         }
+
+        $this->markTranslationOwnerLocked();
+    }
+
+    /**
+     * Record that the model's row is locked, for the rest of the save in
+     * progress. Outside save() nothing is recorded: each write locks.
+     *
+     * @internal
+     */
+    protected function markTranslationOwnerLocked(): void
+    {
+        $this->translationOwnerLocked = $this->translationSaveDepth > 0;
     }
 
     /**
      * Rows on another connection would not be part of the model's
      * transaction or lock.
+     *
+     * @internal
      */
     protected function ensureTranslationConnection(Model $related): void
     {
@@ -1057,10 +1163,12 @@ trait HasTranslations
      *
      * @param  class-string<TRelated>  $related
      * @return MorphMany<TRelated, $this>
+     *
+     * @internal
      */
     protected function translationMorphMany(string $related): MorphMany
     {
-        $keyType = MorphKeyType::configured();
+        $keyType = $this->translationMorphKeyType();
         $keyType->ensureSupports($this);
 
         // Before any query: some databases reject a key that does not fit
@@ -1077,6 +1185,25 @@ trait HasTranslations
         $table = $instance->getTable();
 
         return new StringKeyMorphMany($instance->newQuery(), $this, "{$table}.translatable_type", "{$table}.translatable_id", $this->getKeyName());
+    }
+
+    /**
+     * The key type of the polymorphic tables.
+     *
+     * @internal
+     */
+    protected function translationMorphKeyType(): MorphKeyType
+    {
+        return resolve(PolymorphicConfig::class)->resolvedKeyType();
+    }
+
+    /**
+     * Whether the model uses HasTranslationStates, whose hooks save(),
+     * delete() and lockTranslationsForUpdate() call.
+     */
+    private function usesTranslationStates(): bool
+    {
+        return method_exists($this, 'syncTranslationStates');
     }
 
     private function hasListenersBeforeWrite(): bool
@@ -1262,17 +1389,27 @@ trait HasTranslations
     {
         $this->ensureTranslatable($attribute);
 
-        $parts = [];
-        $bindings = [];
+        return self::coalesceTranslationSql(array_map(
+            fn (string $candidate): array => $this->translationValueSql($query, $attribute, $candidate),
+            $this->translationQueryLocales($locale, $fallback),
+        ));
+    }
 
-        foreach ($this->translationQueryLocales($locale, $fallback) as $candidate) {
-            [$sql, $candidateBindings] = $this->translationValueSql($query, $attribute, $candidate);
-
-            $parts[] = $sql;
-            array_push($bindings, ...$candidateBindings);
+    /**
+     * The first non-null of several values, with their bindings in order.
+     *
+     * @param  non-empty-list<array{0: string, 1: list<mixed>}>  $values
+     * @return array{0: string, 1: list<mixed>}
+     *
+     * @internal
+     */
+    protected static function coalesceTranslationSql(array $values): array
+    {
+        if (count($values) === 1) {
+            return $values[0];
         }
 
-        return [count($parts) === 1 ? $parts[0] : 'coalesce('.implode(', ', $parts).')', $bindings];
+        return ['coalesce('.implode(', ', array_column($values, 0)).')', array_merge(...array_column($values, 1))];
     }
 
     /**

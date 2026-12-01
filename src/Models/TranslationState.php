@@ -8,12 +8,15 @@ use BackedEnum;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
-use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
+use Tipi\Translations\Config\StatesConfig;
 
 /**
  * Editorial state of one locale of one translatable model: an optional
  * status, since when the translation is outdated, unpublished drafts and
  * the sources translations were made from.
+ *
+ * Extend it and set [tipi.translations.states.model] to use another table
+ * or connection: the package reads, writes and declares the model's table.
  *
  * @property string $locale_code
  * @property BackedEnum|string|null $status
@@ -23,6 +26,8 @@ use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
  */
 class TranslationState extends Model
 {
+    protected $table = 'translation_states';
+
     protected $guarded = [];
 
     /**
@@ -31,11 +36,6 @@ class TranslationState extends Model
      * @var list<string>
      */
     protected $hidden = ['drafts', 'sources'];
-
-    public function getTable(): string
-    {
-        return (string) config('translations.states.table', 'translation_states');
-    }
 
     /**
      * @return MorphTo<Model, $this>
@@ -51,23 +51,14 @@ class TranslationState extends Model
     }
 
     /**
-     * The configured status enum, or null when statuses are not used.
+     * The configured status enum ([tipi.translations.states.status_enum]),
+     * or null when statuses are not used.
      *
      * @return class-string<BackedEnum>|null
      */
     public static function statusEnum(): ?string
     {
-        $enum = config('translations.states.status_enum');
-
-        if ($enum === null) {
-            return null;
-        }
-
-        if (! is_string($enum) || ! is_subclass_of($enum, BackedEnum::class)) {
-            throw InvalidTranslatableModelException::invalidStatus('[translations.states.status_enum] must be a backed enum class');
-        }
-
-        return $enum;
+        return resolve(StatesConfig::class)->statusEnum;
     }
 
     protected function casts(): array

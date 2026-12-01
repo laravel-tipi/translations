@@ -95,3 +95,13 @@ function countQueries(Closure $callback): int
 
     return count(DB::getQueryLog());
 }
+
+/**
+ * Statements a row lock adds on the test engine beyond the locking read:
+ * SQLite has no row locks, so the package takes the database's write lock
+ * first with a write that matches no row.
+ */
+function sqliteWriteLock(): int
+{
+    return TestCase::databaseDriver() === 'sqlite' ? 1 : 0;
+}

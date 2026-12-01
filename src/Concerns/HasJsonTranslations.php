@@ -81,6 +81,10 @@ trait HasJsonTranslations
 
         // Lock the row and start from the stored columns, so locales other
         // processes changed since this model was loaded are kept.
+        if ($this->exists) {
+            $this->lockSqliteForWriting();
+        }
+
         $stored = $this->exists
             ? $this->newQueryWithoutScopes()->whereKey($this->getKeyForSaveQuery())->toBase()->lockForUpdate()->first($attributes)
             : null;
@@ -89,6 +93,10 @@ trait HasJsonTranslations
         // reporting translations as saved.
         if ($this->exists && $stored === null) {
             throw (new ModelNotFoundException)->setModel(static::class, [$this->getKey()]);
+        }
+
+        if ($stored !== null) {
+            $this->markTranslationOwnerLocked();
         }
 
         foreach ($attributes as $attribute) {

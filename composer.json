@@ -22,7 +22,8 @@
         "illuminate/contracts": "^13.0",
         "illuminate/database": "^13.0",
         "illuminate/support": "^13.0",
-        "laravel-tipi/localization": "^0.2",
+        "laravel-tipi/db-schema": "^0.2.0",
+        "laravel-tipi/localization": "^0.3.0",
         "laravel-tipi/support": "^1.0.12",
         "spatie/laravel-package-tools": "^1.93"
     },
@@ -52,36 +53,42 @@
         }
     },
     "scripts": {
-        "test": "pest",
+        "test": "pest --fail-on-skipped --fail-on-empty-test-suite",
+        "test:sqlite337": [
+            "Composer\\Config::disableProcessTimeout",
+            "docker build -q -t tipi-translations-sqlite337 tests/Support/sqlite337",
+            "docker run --rm -v \"$PWD\":/app tipi-translations-sqlite337 php vendor/bin/pest --fail-on-skipped --fail-on-empty-test-suite"
+        ],
         "test:mysql": [
             "Composer\\Config::disableProcessTimeout",
             "@putenv TRANSLATIONS_TEST_DB=mysql",
             "@putenv TRANSLATIONS_TEST_DB_HOST=127.0.0.1",
-            "@putenv TRANSLATIONS_TEST_DB_PORT=33061",
+            "@putenv TRANSLATIONS_TEST_DB_PORT=33071",
             "@putenv TRANSLATIONS_TEST_DB_PASSWORD=secret",
-            "pest"
-        ],
-        "test:mariadb": [
-            "Composer\\Config::disableProcessTimeout",
-            "@putenv TRANSLATIONS_TEST_DB=mariadb",
-            "@putenv TRANSLATIONS_TEST_DB_HOST=127.0.0.1",
-            "@putenv TRANSLATIONS_TEST_DB_PORT=33062",
-            "@putenv TRANSLATIONS_TEST_DB_PASSWORD=secret",
-            "pest"
+            "pest --fail-on-skipped --fail-on-empty-test-suite"
         ],
         "test:pgsql": [
             "Composer\\Config::disableProcessTimeout",
             "@putenv TRANSLATIONS_TEST_DB=pgsql",
             "@putenv TRANSLATIONS_TEST_DB_HOST=127.0.0.1",
-            "@putenv TRANSLATIONS_TEST_DB_PORT=33063",
+            "@putenv TRANSLATIONS_TEST_DB_PORT=54325",
             "@putenv TRANSLATIONS_TEST_DB_PASSWORD=secret",
-            "pest"
+            "pest --fail-on-skipped --fail-on-empty-test-suite"
+        ],
+        "test:pgsql18": [
+            "Composer\\Config::disableProcessTimeout",
+            "@putenv TRANSLATIONS_TEST_DB=pgsql",
+            "@putenv TRANSLATIONS_TEST_DB_HOST=127.0.0.1",
+            "@putenv TRANSLATIONS_TEST_DB_PORT=54328",
+            "@putenv TRANSLATIONS_TEST_DB_PASSWORD=secret",
+            "pest --fail-on-skipped --fail-on-empty-test-suite"
         ],
         "test:all": [
             "@test",
+            "@test:sqlite337",
             "@test:mysql",
-            "@test:mariadb",
-            "@test:pgsql"
+            "@test:pgsql",
+            "@test:pgsql18"
         ],
         "format": "pint",
         "format:test": "pint --test",
@@ -95,13 +102,14 @@
         ]
     },
     "scripts-descriptions": {
-        "test": "Run the test suite on in-memory SQLite.",
-        "test:mysql": "Run the test suite on the MySQL service of compose.yaml.",
-        "test:mariadb": "Run the test suite on the MariaDB service of compose.yaml.",
-        "test:pgsql": "Run the test suite on the PostgreSQL service of compose.yaml.",
-        "test:all": "Run the test suite on SQLite, MySQL, MariaDB and PostgreSQL.",
+        "test": "Run the test suite on in-memory SQLite (PHP's library).",
+        "test:sqlite337": "Run the test suite on SQLite 3.37, the oldest supported release, in Docker.",
+        "test:mysql": "Run the test suite on the MySQL 8.4 service of compose.yaml.",
+        "test:pgsql": "Run the test suite on the PostgreSQL 15 service of compose.yaml.",
+        "test:pgsql18": "Run the test suite on the PostgreSQL 18 service of compose.yaml.",
+        "test:all": "Run the test suite on every supported engine and minimum version.",
         "check": "Check formatting and run the test suite on SQLite.",
-        "check:all": "Check formatting and run the test suite on all four databases."
+        "check:all": "Check formatting and run the test suite on every engine."
     },
     "config": {
         "sort-packages": true,

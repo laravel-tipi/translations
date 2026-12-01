@@ -11,7 +11,9 @@ use Illuminate\Database\Schema\Builder as SchemaBuilder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Tipi\Translations\Config\PolymorphicConfig;
 use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
+use Tipi\Translations\Exceptions\InvalidTranslationsConfigurationException;
 use Tipi\Translations\Exceptions\MalformedTranslationsException;
 use Tipi\Translations\Models\Translation;
 use Tipi\Translations\Models\TranslationState;
@@ -22,6 +24,7 @@ use Tipi\Translations\Tests\Fixtures\Models\SharedCastArticle;
 use Tipi\Translations\Tests\Fixtures\Models\StatefulSharedArticle;
 use Tipi\Translations\Tests\Fixtures\Models\UlidSharedArticle;
 use Tipi\Translations\Tests\Fixtures\Models\UuidSharedArticle;
+use Tipi\Translations\Tests\Fixtures\Models\WineTranslation;
 use Tipi\Translations\Tests\TestCase;
 
 afterEach(function (): void {
@@ -31,19 +34,13 @@ afterEach(function (): void {
 });
 
 /**
- * Create the shared translations and states tables for a key type, under
- * their own names, and use them.
+ * Replace the shared translations and states tables by the ones DB Schema
+ * generates for a key type, and use them.
  */
 function usePolymorphicTables(string $keyType): void
 {
-    config([
-        'translations.morph_key_type' => $keyType,
-        'translations.shared.table' => "translations_{$keyType}",
-        'translations.states.table' => "translation_states_{$keyType}",
-    ]);
-
-    (require __DIR__.'/../../database/migrations/create_translations_table.php')->up();
-    (require __DIR__.'/../../database/migrations/create_translation_states_table.php')->up();
+    test()->recreatePackageTables(['polymorphic.key_type' => $keyType]);
+    test()->configureTranslations(['polymorphic.key_type' => $keyType]);
 }
 
 /**
@@ -51,7 +48,7 @@ function usePolymorphicTables(string $keyType): void
  */
 function sharedRows(): array
 {
-    return DB::table(config('translations.shared.table'))
+    return DB::table('translations')
         ->orderBy('translatable_type')->orderBy('translatable_id')->orderBy('locale_code')->orderBy('attribute')
         ->get(['translatable_type', 'translatable_id', 'locale_code', 'attribute', 'value'])
         ->map(fn (object $row): array => [...(array) $row, 'value' => json_decode($row->value, true)])
@@ -142,23 +139,24 @@ describe('storage', function (): void {
         expect(fn () => reload($article)->getTranslation('title', 'en'))->toThrow(MalformedTranslationsException::class);
     });
 
-    it('uses the configured table', function (): void {
-        config(['translations.shared.table' => 'wine_translations']);
-        (require __DIR__.'/../../database/migrations/create_translations_table.php')->up();
+    it('uses the table of the configured model', function (): void {
+        // The package schema declares the model's table; the default table is gone.
+        test()->recreatePackageTables(['shared.model' => WineTranslation::class]);
+        test()->configureTranslations(['shared.model' => WineTranslation::class]);
 
         $article = article(SharedArticle::class, ['en' => ['title' => 'Saperavi']]);
 
         expect(DB::table('wine_translations')->count())->toBe(1)
-            ->and(DB::table('translations')->count())->toBe(0)
+            ->and(Schema::hasTable('translations'))->toBeFalse()
             ->and(SharedArticle::whereTranslation('title', '=', 'Saperavi', 'en')->pluck('id')->all())->toBe([$article->id])
             ->and(SharedArticle::withTranslations()->get()->first()->getTranslation('title', 'en'))->toBe('Saperavi');
     });
 
     it('rejects a translation model that does not extend the package model', function (): void {
-        config(['translations.shared.model' => TranslationState::class]);
+        test()->configureTranslations(['shared.model' => TranslationState::class]);
 
         (new SharedArticle)->translations();
-    })->throws(InvalidTranslatableModelException::class, '[translations.shared.model] must extend');
+    })->throws(InvalidTranslationsConfigurationException::class, 'Invalid configuration [tipi.translations.shared.model]: expected a class extending ['.Translation::class.'], string given.');
 });
 
 describe('polymorphism', function (): void {
@@ -205,20 +203,21 @@ describe('polymorphism', function (): void {
 
 describe('key types', function (): void {
     it('follows Laravel\'s default morph key type when not configured', function (): void {
-        config(['translations.morph_key_type' => null]);
+        $config = resolve(PolymorphicConfig::class);
 
-        expect(MorphKeyType::configured())->toBe(MorphKeyType::Int);
+        expect($config->keyType)->toBeNull()
+            ->and($config->resolvedKeyType())->toBe(MorphKeyType::Int);
 
         Schema::morphUsingUlids();
 
-        expect(MorphKeyType::configured())->toBe(MorphKeyType::Ulid);
+        expect($config->resolvedKeyType())->toBe(MorphKeyType::Ulid);
     });
 
     it('rejects an unknown key type', function (): void {
-        config(['translations.morph_key_type' => 'bigint']);
+        test()->configureTranslations(['polymorphic.key_type' => 'bigint']);
 
-        MorphKeyType::configured();
-    })->throws(InvalidTranslatableModelException::class, '[translations.morph_key_type]');
+        resolve(PolymorphicConfig::class);
+    })->throws(InvalidTranslationsConfigurationException::class, '[tipi.translations.polymorphic.key_type]');
 
     it('stores translations of :dataset models', function (string $keyType, string $class): void {
         usePolymorphicTables($keyType);
@@ -237,8 +236,8 @@ describe('key types', function (): void {
         $article->markTranslationOutdated('ka');
         method_exists($article, 'forceDelete') ? $article->forceDelete() : $article->delete();
 
-        expect(DB::table("translations_{$keyType}")->pluck('translatable_id')->map(strval(...))->unique()->values()->all())->toBe([(string) $other->getKey()])
-            ->and(DB::table("translation_states_{$keyType}")->pluck('translatable_id')->map(strval(...))->unique()->values()->all())->toBe([(string) $other->getKey()]);
+        expect(DB::table('translations')->pluck('translatable_id')->map(strval(...))->unique()->values()->all())->toBe([(string) $other->getKey()])
+            ->and(DB::table('translation_states')->pluck('translatable_id')->map(strval(...))->unique()->values()->all())->toBe([(string) $other->getKey()]);
     })->with([
         'integer' => ['int', StatefulSharedArticle::class],
         'UUID' => ['uuid', UuidSharedArticle::class],
@@ -253,7 +252,7 @@ describe('key types', function (): void {
         $ulid = article(UlidSharedArticle::class, ['en' => ['title' => 'ULID']]);
         $others = [article(SharedArticle::class, ['ka' => ['title' => 'სხვა']]), article(UuidSharedArticle::class), article(UlidSharedArticle::class)];
 
-        expect(DB::table('translations_string')->pluck('translatable_id')->sort()->values()->all())
+        expect(DB::table('translations')->pluck('translatable_id')->sort()->values()->all())
             ->toBe(collect([(string) $int->id, $uuid->id, $ulid->id, (string) $others[0]->id])->sort()->values()->all());
 
         foreach ([$int, $uuid, $ulid] as $model) {
@@ -269,7 +268,7 @@ describe('key types', function (): void {
 
         $uuid->delete();
 
-        expect(DB::table('translations_string')->count())->toBe(3);
+        expect(DB::table('translations')->count())->toBe(3);
     });
 
     it('rejects models whose key type does not fit the column', function (string $keyType, string $class): void {
@@ -289,7 +288,7 @@ describe('key types', function (): void {
 
         expect(fn () => $article->setTranslation('title', 'en', 'Saperavi'))->toThrow(InvalidTranslatableModelException::class, "the key [{$key}] does not fit")
             ->and(fn () => $article->getTranslation('title', 'en'))->toThrow(InvalidTranslatableModelException::class)
-            ->and(DB::table("translations_{$keyType}")->count())->toBe(0);
+            ->and(DB::table('translations')->count())->toBe(0);
     })->with([
         'a ULID in a UUID column' => ['uuid', UlidSharedArticle::class, (string) Str::ulid()],
         'a UUID in a ULID column' => ['ulid', UuidSharedArticle::class, (string) Str::uuid()],
@@ -311,17 +310,7 @@ describe('connections', function (): void {
     it('writes the rows on the model\'s own connection, in its transaction', function (): void {
         if (TestCase::databaseDriver() === 'sqlite') {
             // A separate in-memory database: create the tables there.
-            Schema::connection('elsewhere')->create('shared_articles', function ($table): void {
-                $table->id();
-                $table->foreignId('parent_id')->nullable();
-                $table->string('slug')->nullable();
-                $table->timestamps();
-                $table->softDeletes();
-            });
-
-            config(['database.default' => 'elsewhere']);
-            (require __DIR__.'/../../database/migrations/create_translations_table.php')->up();
-            config(['database.default' => 'testing']);
+            test()->migrate(test()->generateMigrations(connection: 'elsewhere'), 'elsewhere');
         }
 
         $article = (new SharedArticle)->setConnection('elsewhere')->setTranslation('title', 'en', 'Saperavi');
@@ -344,7 +333,7 @@ describe('connections', function (): void {
     });
 
     it('rejects a translation model on another connection than the model', function (): void {
-        config(['translations.shared.model' => ElsewhereTranslation::class]);
+        test()->configureTranslations(['shared.model' => ElsewhereTranslation::class]);
 
         $article = (new SharedArticle)->setTranslation('title', 'en', 'Saperavi');
 

@@ -101,6 +101,24 @@ it('joins a surrounding transaction', function (string $class): void {
     expect(reload($article)->getTranslatedLocales())->toBe(['en']);
 })->with('storages');
 
+it('works inside a transaction that read the model before', function (string $class): void {
+    $article = article($class, ['en' => ['title' => 'Saperavi']]);
+
+    $seen = DB::transaction(function () use ($class, $article): mixed {
+        $copy = $class::query()->findOrFail($article->getKey());
+        $copy->getAllTranslations();
+
+        return $copy->lockTranslationsForUpdate(function ($model) {
+            $model->setTranslation('title', 'ka', 'საფერავი');
+
+            return $model->getTranslation('title', 'en');
+        });
+    });
+
+    expect($seen)->toBe('Saperavi')
+        ->and(reload($article)->getTranslations('ka'))->toBe(['title' => 'საფერავი']);
+})->with('storages');
+
 it('reads translation states again', function (string $class): void {
     $article = article($class, ['en' => ['title' => 'Saperavi'], 'ka' => ['title' => 'საფერავი']]);
     $article->getTranslationState('ka');

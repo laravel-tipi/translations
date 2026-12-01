@@ -2,7 +2,53 @@
 
 All notable changes to this package are documented here. The package follows semantic versioning; before 1.0, minor versions may break the API.
 
-## Unreleased (0.3.0)
+## 0.4.0
+
+The package tables are declared with [laravel-tipi/db-schema](https://github.com/laravel-tipi/db-schema) 0.2 instead of published migrations, the configuration moves to `config/tipi/translations.php` with nested, validated groups, and the package requires Localization 0.3. All three are breaking changes; see "Upgrading from 0.3" below.
+
+### Added
+- Schema classes for the package tables, registered with DB Schema only when its registry is resolved (the `schema:*` commands), never during requests: `Schemas\TranslationColumns` and `Schemas\TranslationStateColumns` (abstract, for applications that declare the tables themselves), the `Schemas\MorphKeys\*MorphKey` traits for the `translatable_id` column, and one concrete schema per table and key type (`IntegerKeyTranslationSchema`, `UuidKeyTranslationStateSchema`, ...). Each table is declared once enabled (`shared.register_schema`, `states.register_schema`, both `false` by default, so an application using JSON or table storage gets no table it doesn't use). Applications create the tables with `php artisan schema:generate` and `php artisan migrate`, and `schema:status` reports drift.
+- Configuration objects (`Config\TranslationsConfig` with `SharedTableConfig`, `StatesConfig` and `PolymorphicConfig`), bound in the container as the instances the root object owns, validated when first used.
+- `InvalidTranslationsConfigurationException` (an `InvalidArgumentException`) for configuration errors, naming the offending key.
+- `TranslationLockException`: `lockTranslationsForUpdate()` refuses, before reading and before calling the callback, when a surrounding SQLite transaction reads a snapshot another connection has changed since.
+- A "Public API" section in the README; implementation classes and the protected hooks the traits add to models are marked `@internal`.
+- PostgreSQL 15 and 18, and SQLite 3.37, in CI. The concurrency tests run on SQLite too (a WAL database file, in Laravel's default `DEFERRED` mode and in `IMMEDIATE` mode), so no test is skipped on any engine.
+
+### Changed
+- Configuration file `config/tipi/translations.php`, key `tipi.translations`, in three groups: `shared` (`register_schema`, `model`), `states` (`register_schema`, `model`, `status_enum`) and `polymorphic` (`key_type`, formerly `morph_key_type`). Groups are merged key by key with the package defaults, so a published file may override single options, also with `config:cache`.
+- The configuration rejects unknown keys and values of the wrong type instead of casting or ignoring them.
+- The package tables are the configured models' tables, on their connections: `Translation` and `TranslationState` declare `$table` (`translations`, `translation_states`); extend them to use another table or connection. The table options are gone.
+- The unique keys are named `tipi_translations_owner_unique` and `tipi_translation_states_owner_unique` on every engine and for any table name (they were `{table}_owner_unique`).
+- Requires `laravel-tipi/localization` ^0.3 and `laravel-tipi/db-schema` ^0.2. Translations uses only Localization's public API (the current locale, the registry, the current context) and is tested with every combination of its storage drivers.
+- A save of a model with translation states locks the model's row once, not again for every new state.
+- On SQLite, which has no row locks, locking a model's row takes the database's write lock first (a write that matches no row), and JSON storage does so before its merge read. `lockTranslationsForUpdate()` therefore hands its callback what is stored now in `DEFERRED` transactions (Laravel's default) too; before, a surrounding transaction that had read could pass it a stale value, and only the write failed.
+- `TranslationState::statusEnum()` reads the configuration object.
+
+### Removed
+- The published migrations (`create_translations_table`, `create_translation_states_table`) and the `translations-migrations` publish tag.
+- `Translation::modelClass()`: resolve `Config\SharedTableConfig` and read `$model`.
+- `MorphKeyType::configured()` and `MorphKeyType::addColumns()`: resolve `Config\PolymorphicConfig` and call `resolvedKeyType()`; the columns are declared by the schemas.
+- `InvalidTranslatableModelException::invalidConfiguration()`: configuration errors throw `InvalidTranslationsConfigurationException`, when the configuration is first used instead of when a model reads it.
+- MariaDB support (DB Schema and Localization 0.3 support MySQL 8.4, PostgreSQL 15+ and SQLite 3.37+).
+
+### Upgrading from 0.3
+1. Publish the new configuration (`php artisan vendor:publish --tag=translations-config`), move your settings into its groups (`morph_key_type` becomes `polymorphic.key_type`) and delete `config/translations.php`. If you use shared storage or translation states, set `shared.register_schema` or `states.register_schema` to `true`: both tables are opt-in now. Upgrade Localization's configuration as its 0.3 changelog describes.
+2. Custom table names: replace `shared.table` and `states.table` with models that extend `Translation` and `TranslationState` and set `$table`, and configure them as `shared.model` and `states.model`.
+3. Existing tables: adopt them instead of running the old migrations, then generate the difference. Verified on MySQL 8.4, PostgreSQL 15 and 18 and SQLite:
+   - PostgreSQL only: the 0.3 migrations created `id` as `BIGSERIAL`, the schemas declare an identity column, and DB Schema does not convert SERIAL columns. Convert them first, for each table, keeping the ids:
+     ```sql
+     ALTER TABLE "translations" ALTER COLUMN "id" DROP DEFAULT;
+     DROP SEQUENCE "translations_id_seq";
+     ALTER TABLE "translations" ALTER COLUMN "id" ADD GENERATED BY DEFAULT AS IDENTITY;
+     SELECT setval(pg_get_serial_sequence('"translations"', 'id'), coalesce(max("id"), 0) + 1, false) FROM "translations";
+     ```
+   - `php artisan schema:snapshot translations translation_states --from=database` records the live tables (use your table names).
+   - `php artisan schema:generate` shows the changes: the unique keys are renamed (`{table}_owner_unique` becomes `tipi_translations_owner_unique` and `tipi_translation_states_owner_unique`). No decision or approval is needed.
+   - `php artisan migrate`, then `php artisan schema:status` reports both tables as up to date. Rows are kept.
+   - If you use neither shared storage nor states, leave both `register_schema` options `false`, and drop the tables yourself if you created them.
+4. On SQLite with concurrent writers, `'transaction_mode' => 'IMMEDIATE'` is recommended: `DEFERRED` transactions that read before `lockTranslationsForUpdate()` can be refused with `TranslationLockException` (see the README's "Read-modify-write").
+
+## 0.3.0
 
 Drafts and locked updates, for editors such as `laravel-tipi/filament-translations`. The translation states table gains columns, with no upgrade path from 0.2: install the migrations anew.
 

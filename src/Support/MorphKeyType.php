@@ -6,16 +6,14 @@ namespace Tipi\Translations\Support;
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Database\Schema\Builder;
 use Illuminate\Support\Str;
 use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
+use Tipi\Translations\Schemas;
 
 /**
  * The type of the translatable_id column of the package's polymorphic
  * tables (shared translations and translation states), set by
- * [translations.morph_key_type]. Null follows Laravel's default morph key
- * type (Schema::morphUsingUuids() and morphUsingUlids()).
+ * [tipi.translations.polymorphic.key_type].
  *
  * - int, uuid, ulid: the column has the keys' native type. Every model
  *   using the tables must have keys of that type.
@@ -23,8 +21,8 @@ use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
  *   mix integer, UUID, ULID or other string keys. Keys are stored and
  *   compared as strings.
  *
- * The migrations and the polymorphic relations both read it, so change
- * it only together with the tables' columns.
+ * The schemas and the polymorphic relations both read it, so change it
+ * only together with the tables' columns.
  */
 enum MorphKeyType: string
 {
@@ -38,35 +36,41 @@ enum MorphKeyType: string
      */
     public const int STRING_LENGTH = 64;
 
-    public static function configured(): self
+    /**
+     * The package's schema of the shared translations table for this key type.
+     *
+     * @return class-string<Schemas\TranslationColumns>
+     */
+    public function translationSchema(): string
     {
-        $type = config('translations.morph_key_type') ?? Builder::$defaultMorphKeyType;
-
-        return (is_string($type) ? self::tryFrom($type) : null)
-            ?? throw InvalidTranslatableModelException::invalidConfiguration(
-                '[translations.morph_key_type] must be null, "int", "uuid", "ulid" or "string"',
-            );
+        return match ($this) {
+            self::Int => Schemas\IntegerKeyTranslationSchema::class,
+            self::Uuid => Schemas\UuidKeyTranslationSchema::class,
+            self::Ulid => Schemas\UlidKeyTranslationSchema::class,
+            self::String => Schemas\StringKeyTranslationSchema::class,
+        };
     }
 
     /**
-     * Add the {$name}_type and {$name}_id columns, without an index: the
-     * tables index them together with the locale.
+     * The package's schema of the translation states table for this key type.
+     *
+     * @return class-string<Schemas\TranslationStateColumns>
      */
-    public function addColumns(Blueprint $table, string $name): void
+    public function stateSchema(): string
     {
-        $table->string("{$name}_type");
-
-        match ($this) {
-            self::Int => $table->unsignedBigInteger("{$name}_id"),
-            self::Uuid => $table->uuid("{$name}_id"),
-            self::Ulid => $table->ulid("{$name}_id"),
-            self::String => $table->string("{$name}_id", self::STRING_LENGTH),
+        return match ($this) {
+            self::Int => Schemas\IntegerKeyTranslationStateSchema::class,
+            self::Uuid => Schemas\UuidKeyTranslationStateSchema::class,
+            self::Ulid => Schemas\UlidKeyTranslationStateSchema::class,
+            self::String => Schemas\StringKeyTranslationStateSchema::class,
         };
     }
 
     /**
      * Whether the model's key type fits the column. Checked when the
      * relation is built, so a mismatch fails before any query.
+     *
+     * @internal
      */
     public function ensureSupports(Model $model): void
     {
@@ -90,6 +94,8 @@ enum MorphKeyType: string
      * Whether the model's key value fits the column, checked when the
      * relation is built: databases would otherwise reject it, find
      * nothing, or store it silently.
+     *
+     * @internal
      */
     public function ensureKey(Model $model): void
     {
@@ -116,6 +122,8 @@ enum MorphKeyType: string
      * The owner's key, as SQL comparable with the translatable_id column.
      *
      * @param  string  $column  the wrapped key column
+     *
+     * @internal
      */
     public function ownerKeySql(Connection $connection, string $column): string
     {
@@ -124,7 +132,7 @@ enum MorphKeyType: string
         }
 
         return match ($connection->getDriverName()) {
-            'mysql', 'mariadb' => "cast({$column} as char)".self::collation($connection),
+            'mysql' => "cast({$column} as char)".self::collation($connection),
             'pgsql' => "({$column})::text",
             default => "cast({$column} as text)",
         };

@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Arr;
 use Tipi\Support\Locale;
+use Tipi\Translations\Config\StatesConfig;
 use Tipi\Translations\Exceptions\AttributeNotTranslatableException;
 use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
 use Tipi\Translations\Models\TranslationState;
@@ -45,7 +46,7 @@ trait HasTranslationStates
      */
     public function translationStates(): MorphMany
     {
-        return $this->translationMorphMany(config('translations.states.model', TranslationState::class));
+        return $this->translationMorphMany(resolve(StatesConfig::class)->model);
     }
 
     public function getTranslationState(string|Locale $locale): ?TranslationState
@@ -108,7 +109,7 @@ trait HasTranslationStates
         $enum = TranslationState::statusEnum();
 
         if ($status !== null && $enum === null) {
-            throw InvalidTranslatableModelException::invalidStatus('statuses are not configured ([translations.states.status_enum])');
+            throw InvalidTranslatableModelException::invalidStatus('statuses are not configured ([tipi.translations.states.status_enum])');
         }
 
         if ($status !== null && ! $status instanceof $enum) {
@@ -265,6 +266,8 @@ trait HasTranslationStates
      * Inside save()'s transaction, after the model row and translations:
      * merge the pending draft and source changes into the locked state
      * rows. Other attributes' values written meanwhile are kept.
+     *
+     * @internal
      */
     protected function writeTranslationStateChanges(): void
     {
@@ -299,6 +302,8 @@ trait HasTranslationStates
 
     /**
      * @return array<string, array<string, array<string, mixed>>>
+     *
+     * @internal
      */
     protected function pendingTranslationStateChanges(): array
     {
@@ -307,6 +312,8 @@ trait HasTranslationStates
 
     /**
      * @param  array<string, array<string, array<string, mixed>>>  $changes
+     *
+     * @internal
      */
     protected function restoreTranslationStateChanges(array $changes): void
     {
@@ -318,6 +325,8 @@ trait HasTranslationStates
      * => value.
      *
      * @param  array<string, array<string, mixed>>  $changes
+     *
+     * @internal
      */
     protected function syncTranslationStates(array $changes): void
     {

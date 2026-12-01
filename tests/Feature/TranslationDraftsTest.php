@@ -246,6 +246,6 @@ it('hides drafts and sources when states are serialized', function (): void {
     $article = article(StatefulJsonArticle::class, ['en' => ['title' => 'Saperavi']]);
     $article->setTranslationDraft('title', 'ka', 'Draft')->setTranslationSource('title', 'ka', 'x')->save();
 
-    expect(DB::table(config('translations.states.table', 'translation_states'))->where('locale_code', 'ka')->first()->drafts)->not->toBeNull()
+    expect(DB::table('translation_states')->where('locale_code', 'ka')->first()->drafts)->not->toBeNull()
         ->and(TranslationState::query()->where('locale_code', 'ka')->first()->toArray())->not->toHaveKeys(['drafts', 'sources']);
 });
