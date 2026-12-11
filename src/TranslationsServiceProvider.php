@@ -9,10 +9,12 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Foundation\CachesConfiguration;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
+use Tipi\ContentDimensions\DimensionRegistry;
 use Tipi\DbSchema\SchemaRegistry;
+use Tipi\Translations\Attributes\Translatable;
 use Tipi\Translations\Commands\PruneOrphanedTranslationsCommand;
+use Tipi\Translations\Commands\UpgradeTranslationsCommand;
 use Tipi\Translations\Config\PolymorphicConfig;
-use Tipi\Translations\Config\SharedTableConfig;
 use Tipi\Translations\Config\StatesConfig;
 use Tipi\Translations\Config\TranslationsConfig;
 use Tipi\Translations\Contracts\FallbackPolicy;
@@ -30,14 +32,14 @@ final class TranslationsServiceProvider extends PackageServiceProvider
     /**
      * Option groups merged key by key with the package defaults.
      */
-    private const array NESTED_GROUPS = ['shared', 'states', 'polymorphic'];
+    private const array NESTED_GROUPS = ['states', 'polymorphic'];
 
     public function configurePackage(Package $package): void
     {
         $package
             ->name('translations')
             ->hasConfigFile('tipi/translations')
-            ->hasCommand(PruneOrphanedTranslationsCommand::class);
+            ->hasCommands([PruneOrphanedTranslationsCommand::class, UpgradeTranslationsCommand::class]);
     }
 
     public function packageRegistered(): void
@@ -90,7 +92,6 @@ final class TranslationsServiceProvider extends PackageServiceProvider
             return TranslationsConfig::fromArray($config);
         });
 
-        $this->app->singleton(SharedTableConfig::class, static fn (Application $app): SharedTableConfig => $app->make(TranslationsConfig::class)->shared);
         $this->app->singleton(StatesConfig::class, static fn (Application $app): StatesConfig => $app->make(TranslationsConfig::class)->states);
         $this->app->singleton(PolymorphicConfig::class, static fn (Application $app): PolymorphicConfig => $app->make(TranslationsConfig::class)->polymorphic);
     }
@@ -101,22 +102,25 @@ final class TranslationsServiceProvider extends PackageServiceProvider
         // request and queued job.
         $this->app->scopedIf(FallbackPolicy::class, ContextFallbackPolicy::class);
         $this->app->scoped(TranslationLocales::class);
+
+        // The locale dimension, registered with every (scoped) registry.
+        $this->callAfterResolving(DimensionRegistry::class, static function (DimensionRegistry $registry, Application $app): void {
+            if (! $registry->has(Translatable::DIMENSION)) {
+                $registry->register($app->make(LocaleDimension::class));
+            }
+        });
     }
 
     /**
-     * The package tables, registered with DB Schema when one of its
-     * commands resolves the registry; ordinary requests never run this.
-     * The key type picks the schema variant of each table.
+     * The states table, registered with DB Schema when one of its commands
+     * resolves the registry; ordinary requests never run this. The key
+     * type picks the schema variant.
      */
     private function registerSchemas(): void
     {
         $this->callAfterResolving(SchemaRegistry::class, static function (SchemaRegistry $registry, Application $app): void {
             $config = $app->make(TranslationsConfig::class);
             $keyType = $config->polymorphic->resolvedKeyType();
-
-            if ($config->shared->registerSchema) {
-                $registry->register($keyType->translationSchema());
-            }
 
             if ($config->states->registerSchema) {
                 $registry->register($keyType->stateSchema());

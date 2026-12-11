@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Eloquent\Factories\Factory;
-use Tipi\Translations\Models\Translation;
+use Tipi\ContentDimensions\Models\DimensionalValue;
 use Tipi\Translations\Tests\Fixtures\Models\JsonArticle;
 use Tipi\Translations\Tests\Fixtures\Models\SharedArticle;
 use Tipi\Translations\Tests\Fixtures\Models\TableArticle;
@@ -12,7 +12,7 @@ use Tipi\Translations\Tests\Fixtures\Models\TouchingSharedArticle;
 use Tipi\Translations\Tests\Fixtures\Models\TouchingTableArticle;
 
 afterEach(function (): void {
-    foreach ([JsonArticle::class, TableArticle::class, TableArticleTranslation::class, SharedArticle::class, Translation::class] as $model) {
+    foreach ([JsonArticle::class, TableArticle::class, TableArticleTranslation::class, SharedArticle::class, DimensionalValue::class] as $model) {
         $model::flushEventListeners();
     }
 });

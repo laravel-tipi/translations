@@ -106,7 +106,7 @@ it('keeps JSON falsy values as translations', function (mixed $value): void {
 it('ignores null values already stored in a JSON column', function (): void {
     $article = article(JsonArticle::class, ['en' => ['title' => 'Saperavi']]);
 
-    DB::table('json_articles')->where('id', $article->id)->update(['title' => '{"en":"Saperavi","ka":null}']);
+    DB::table('json_articles')->where('id', $article->id)->update(['title' => '{"locale:en":"Saperavi","locale:ka":null}']);
 
     $article = reload($article);
 
@@ -122,11 +122,11 @@ it('reads values of locales unknown to the registry from all translations only',
 
     // Data left behind by a locale that was removed from the registry.
     if ($class === JsonArticle::class) {
-        DB::table('json_articles')->where('id', $article->id)->update(['title' => '{"en":"Saperavi","ru":"Саперави"}']);
+        DB::table('json_articles')->where('id', $article->id)->update(['title' => '{"locale:en":"Saperavi","locale:ru":"Саперави"}']);
     } elseif ($class === SharedArticle::class) {
-        DB::table('translations')->insert(['translatable_type' => $article->getMorphClass(), 'translatable_id' => $article->id, 'locale_code' => 'ru', 'attribute' => 'title', 'value' => '"Саперави"']);
+        DB::table('dimensional_values')->insert(['owner_type' => $article->getMorphClass(), 'owner_id' => $article->id, 'coordinate' => 'locale:ru', 'attribute' => 'title', 'value' => '"Саперави"']);
     } else {
-        DB::table('table_article_translations')->insert(['table_article_id' => $article->id, 'locale_code' => 'ru', 'title' => 'Саперави']);
+        DB::table('table_article_translations')->insert(['table_article_id' => $article->id, 'coordinate' => 'locale:ru', 'title' => 'Саперави']);
     }
 
     expect(reload($article)->getAllTranslations())->toBe([

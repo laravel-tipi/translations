@@ -3,11 +3,12 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Eloquent\Model;
+use Tipi\ContentDimensions\Attributes\Dimensional;
+use Tipi\ContentDimensions\Exceptions\InvalidDimensionalModelException;
 use Tipi\Translations\Attributes\Translatable;
 use Tipi\Translations\Concerns\HasJsonTranslations;
 use Tipi\Translations\Contracts\TranslatableModel;
 use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
-use Tipi\Translations\Support\TranslatableAttributes;
 use Tipi\Translations\Tests\Fixtures\Models\OrphanArticle;
 use Tipi\Translations\Tests\Fixtures\Models\StatefulTableArticle;
 use Tipi\Translations\Tests\Fixtures\Models\UndeclaredArticle;
@@ -33,33 +34,44 @@ it('leaves other attributes to Eloquent', function (string $class): void {
 
 it('requires a declaration', function (): void {
     (new UndeclaredArticle)->getTranslatableAttributes();
-})->throws(InvalidTranslatableModelException::class, 'does not declare its translatable attributes');
+})->throws(InvalidDimensionalModelException::class, 'does not declare any dimensional attributes');
 
-it('rejects invalid declarations', function (array $attributes, string $message): void {
-    $model = new #[Translatable([])] class extends Model {};
-
-    // Anonymous classes cannot take a dynamic attribute list, so validate
-    // through a named attribute instance instead.
-    $reflection = new ReflectionMethod(TranslatableAttributes::class, 'validate');
-
-    expect(fn () => $reflection->invoke(null, $model::class, $attributes))
-        ->toThrow(InvalidTranslatableModelException::class, $message);
+it('rejects invalid declarations', function (Closure $model, string $message): void {
+    expect(fn () => $model()->getTranslatableAttributes())->toThrow(InvalidDimensionalModelException::class, $message);
 })->with([
-    'empty' => [[], 'the list is empty'],
-    'duplicate' => [['title', 'title'], '[title] is listed twice'],
-    'json path' => [['title->en'], 'non-empty column names'],
-    'not a string' => [[1], 'non-empty column names'],
+    'empty' => [fn () => new #[Translatable([])] class extends Model implements TranslatableModel
+    {
+        use HasJsonTranslations;
+    }, 'must be a non-empty list'],
+    'duplicate' => [fn () => new #[Translatable(['title', 'title'])] class extends Model implements TranslatableModel
+    {
+        use HasJsonTranslations;
+    }, 'lists an attribute twice'],
+    'json path' => [fn () => new #[Translatable(['title->en'])] class extends Model implements TranslatableModel
+    {
+        use HasJsonTranslations;
+    }, 'non-empty column names'],
+    'not a string' => [fn () => new #[Translatable([1])] class extends Model implements TranslatableModel
+    {
+        use HasJsonTranslations;
+    }, 'non-empty column names'],
+    'the locale declared twice' => [fn () => new #[Translatable(['title']), Dimensional('locale', ['body'])] class extends Model implements TranslatableModel
+    {
+        use HasJsonTranslations;
+    }, 'dimension [locale] is declared twice'],
 ]);
 
-it('rejects an empty declaration on a model', function (): void {
-    $model = new #[Translatable([])] class extends Model implements TranslatableModel
+it('declares the locale dimension of content-dimensions', function (): void {
+    $model = new #[Dimensional('locale', ['title'])] class extends Model implements TranslatableModel
     {
         use HasJsonTranslations;
     };
 
-    $model->getTranslatableAttributes();
-})->throws(InvalidTranslatableModelException::class, 'the list is empty');
+    expect($model->getTranslatableAttributes())->toBe(['title'])
+        ->and($model->getModelDimensions()->dimensionsOf('title'))->toBe(['locale'])
+        ->and(new Translatable(['title']))->toBeInstanceOf(Dimensional::class);
+});
 
 it('requires the translation model for table storage', function (): void {
-    (new OrphanArticle)->translations();
+    (new OrphanArticle)->dimensionalValues();
 })->throws(InvalidTranslatableModelException::class, 'OrphanArticleTranslation] does not exist');

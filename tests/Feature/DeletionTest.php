@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
-use Tipi\Translations\Models\Translation;
+use Tipi\ContentDimensions\Models\DimensionalValue;
 use Tipi\Translations\Models\TranslationState;
 use Tipi\Translations\Tests\Fixtures\Models\SharedArticle;
 use Tipi\Translations\Tests\Fixtures\Models\SharedCastArticle;
@@ -48,7 +48,7 @@ function storedRows(string $class): array
     return [
         'translations' => match (true) {
             is_a($class, TableArticle::class, true) => TableArticleTranslation::query()->count(),
-            is_a($class, SharedArticle::class, true) => Translation::query()->count(),
+            is_a($class, SharedArticle::class, true) => DimensionalValue::query()->count(),
             default => 0,
         },
         'states' => TranslationState::query()->count(),
@@ -63,7 +63,7 @@ it('deletes translation rows with the model and keeps other models\' rows', func
 
     expect(reload($other)->getAllTranslations())->toBe(['en' => ['title' => 'Mtsvane']])
         ->and(storedRows($class)['translations'])->toBe(1)
-        ->and($article->relationLoaded('translations'))->toBeFalse();
+        ->and($article->relationLoaded('dimensionalValues'))->toBeFalse();
 })->with('row storages');
 
 it('keeps rows and states when soft deleting and deletes them when force deleting', function (string $class): void {
@@ -141,7 +141,7 @@ it('deletes only the rows of the model\'s own type when keys are equal', functio
     $article->delete();
 
     expect(reload($cast)->getTranslation('position', 'en'))->toBe(1)
-        ->and(Translation::query()->count())->toBe(1);
+        ->and(DimensionalValue::query()->count())->toBe(1);
 });
 
 it('deletes a table translation row that has no values left', function (): void {
@@ -152,11 +152,11 @@ it('deletes a table translation row that has no values left', function (): void 
 
     $article->setTranslation('title', 'ka', null)->save();
 
-    expect(TableArticleTranslation::query()->where('locale_code', 'ka')->exists())->toBeTrue();
+    expect(TableArticleTranslation::query()->where('coordinate', 'locale:ka')->exists())->toBeTrue();
 
     $article->setTranslation('body', 'ka', null)->save();
 
-    expect(TableArticleTranslation::query()->where('locale_code', 'ka')->exists())->toBeFalse()
+    expect(TableArticleTranslation::query()->where('coordinate', 'locale:ka')->exists())->toBeFalse()
         ->and($article->getTranslatedLocales())->toBe(['en'])
-        ->and($article->translations->pluck('locale_code')->all())->toBe(['en']);
+        ->and($article->dimensionalValues->pluck('coordinate')->all())->toBe(['locale:en']);
 });

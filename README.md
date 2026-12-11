@@ -1,6 +1,6 @@
 # Laravel Tipi Translations
 
-Translatable Eloquent attributes for Laravel 13, built on [`laravel-tipi/localization`](https://github.com/laravel-tipi/localization).
+Translatable Eloquent attributes for Laravel 13, built on [`laravel-tipi/localization`](https://github.com/laravel-tipi/localization) and [`laravel-tipi/content-dimensions`](https://github.com/laravel-tipi/content-dimensions): translations are the locale dimension of content-dimensions, with the translation vocabulary, Localization's locales and contexts, and editorial states on top.
 
 ```php
 #[Translatable(['name', 'description'])]
@@ -15,7 +15,8 @@ $wine->setTranslation('name', 'ka', 'საფერავი')->save();
 Wine::whereTranslation('name', 'like', '%sap%')->orderByTranslation('name')->get();
 ```
 
-- **Three storages, one API**: JSON columns on the model's table, a dedicated translation table per model, or one shared polymorphic table for every model.
+- **Three storages, one API**: JSON columns on the model's table, a dedicated translation table per model, or one shared polymorphic table for every model (content-dimensions' storages).
+- **More than the locale**: an attribute may vary by a market or channel too ([Other dimensions](#other-dimensions)), and everything of content-dimensions works on translatable models.
 - **Predictable reads**: attribute access falls back; explicit methods return exactly what is stored.
 - **Context-aware fallback** using Localization's locale contexts.
 - **Atomic, concurrency-safe writes** inside Eloquent's own save lifecycle, with model events and change tracking that behave like columns.
@@ -39,6 +40,8 @@ Wine::whereTranslation('name', 'like', '%sap%')->orderByTranslation('name')->get
 - [Validation](#validation)
 - [Choosing a storage](#choosing-a-storage)
 - [Translation states](#translation-states)
+- [Other dimensions](#other-dimensions)
+- [Upgrading from 0.4](#upgrading-from-04)
 - [Common mistakes and edge cases](#common-mistakes-and-edge-cases)
 - [Configuration](#configuration)
 
@@ -46,6 +49,7 @@ Wine::whereTranslation('name', 'like', '%sap%')->orderByTranslation('name')->get
 
 - PHP 8.5+, Laravel 13
 - `laravel-tipi/localization` ^0.3, configured with your locales
+- `laravel-tipi/content-dimensions` ^0.2 (installed with the package), which stores and queries the translations
 - `laravel-tipi/db-schema` ^0.2 (installed with the package) for the package's tables
 - MySQL 8.4, PostgreSQL 15 or later, or SQLite 3.37 or later. The suite runs on each of them, at the minimum versions and on PostgreSQL 18. Querying JSON and shared storage on another database throws a `LogicException` instead of guessing.
 
@@ -55,18 +59,18 @@ Wine::whereTranslation('name', 'like', '%sap%')->orderByTranslation('name')->get
 composer require laravel-tipi/translations
 ```
 
-That is all for JSON and table storage, which use your own columns and tables: with the default configuration the package declares no table and opens no connection of its own.
+That is all for JSON and table storage, which use your own columns and tables: with the default configuration the package declares no table and opens no connection of its own. The package registers the `locale` dimension with content-dimensions itself: don't list it in content-dimensions' `dimensions` configuration.
 
-[Shared storage](#shared-storage) and [translation states](#translation-states) use the package's two tables, which the package declares with [DB Schema](https://github.com/laravel-tipi/db-schema) once you enable them. Your application generates the migration and runs it:
+[Shared storage](#shared-storage) uses content-dimensions' `dimensional_values` table, and [translation states](#translation-states) the package's `translation_states` table. Each is declared with [DB Schema](https://github.com/laravel-tipi/db-schema) once you enable it. Your application generates the migration and runs it:
 
 ```bash
-php artisan vendor:publish --tag=translations-config   # then enable the tables you use:
-                                                        # shared.register_schema, states.register_schema
-php artisan schema:generate                             # review the plan; writes the migration
+php artisan vendor:publish --tag=content-dimensions-config   # shared storage: shared.register_schema
+php artisan vendor:publish --tag=translations-config         # states: states.register_schema
+php artisan schema:generate                                   # review the plan; writes the migration
 php artisan migrate
 ```
 
-Both tables are polymorphic: their `translatable_id` column follows [`polymorphic.key_type`](#model-keys-and-morph-types), so set it first if your models use UUID or ULID keys.
+Both tables are polymorphic: their key column follows `polymorphic.key_type` (content-dimensions' for the shared table, this package's for states; see [Model keys and morph types](#model-keys-and-morph-types)), so set it first if your models use UUID or ULID keys.
 
 Locales come from Localization: configure them there (`config/tipi/localization.php`). Translations does not define locales of its own.
 
@@ -76,12 +80,14 @@ The package ships no migrations. Its tables are declared by schema classes, whic
 
 | Table | Used by | Declared by | Registered when |
 |---|---|---|---|
-| `translations` | `HasSharedTableTranslations` | `Schemas\TranslationColumns` | `shared.register_schema` is `true` (default `false`) |
-| `translation_states` | `HasTranslationStates` | `Schemas\TranslationStateColumns` | `states.register_schema` is `true` (default `false`) |
+| `dimensional_values` | `HasSharedTableTranslations` | content-dimensions (`Schemas\DimensionalValueColumns`) | `tipi.content-dimensions.shared.register_schema` is `true` (default `false`) |
+| `translation_states` | `HasTranslationStates` | `Schemas\TranslationStateColumns` | `tipi.translations.states.register_schema` is `true` (default `false`) |
 
-- **Integrity.** Each table has a unique key: one row per model, locale and attribute (`tipi_translations_owner_unique`), and one state per model and locale (`tipi_translation_states_owner_unique`). Upserts and concurrent writers rely on them. Values, owners, locales and attributes are `NOT NULL`. The tables are polymorphic, so there is no foreign key (see [Integrity without a foreign key](#integrity-without-a-foreign-key)). The keys are named after the package because schema attributes can't follow a configured table name, so each table exists once per database.
-- **Custom models, tables and connections.** The table and connection are those of the configured model (`shared.model`, `states.model`): extend `Translation` or `TranslationState`, set `$table` or `$connection`, and configure the subclass. The package reads, writes and declares that table on that connection. Translatable models must use the same connection as their rows.
-- **Key type.** `polymorphic.key_type` selects the variant of each schema (`IntegerKeyTranslationSchema`, `UuidKeyTranslationSchema`, and so on).
+The shared table is content-dimensions': see its README for its columns, model and options. The rest of this section is about the states table.
+
+- **Integrity.** One state per model and locale (unique key `tipi_translation_states_owner_unique`). Owners and locales are `NOT NULL`. The table is polymorphic, so there is no foreign key (see [Integrity without a foreign key](#integrity-without-a-foreign-key)). The key is named after the package because schema attributes can't follow a configured table name, so the table exists once per database.
+- **Custom model, table and connection.** The table and connection are those of the configured model (`states.model`): extend `TranslationState`, set `$table` or `$connection`, and configure the subclass. The package reads, writes and declares that table on that connection. Translatable models must use the same connection as their states.
+- **Key type.** `polymorphic.key_type` selects the variant of the schema (`IntegerKeyTranslationStateSchema`, `UuidKeyTranslationStateSchema`, and so on).
 - **Upgrading** the package changes no table by itself. When a release changes a declaration, `schema:status` reports the table as changed and you generate a migration as for any change. Changing a configured model's table or connection later is not a move: DB Schema treats it as a new table and asks before dropping the old one.
 
 To own a table (to add columns or indexes, say), leave the package's schema disabled and declare your own from the abstract columns and the key trait of your key type:
@@ -92,10 +98,10 @@ namespace App\Schemas;
 use Tipi\DbSchema\Attributes\Column;
 use Tipi\DbSchema\Attributes\Table;
 use Tipi\Translations\Schemas\MorphKeys\IntegerMorphKey;
-use Tipi\Translations\Schemas\TranslationColumns;
+use Tipi\Translations\Schemas\TranslationStateColumns;
 
-#[Table('translations')]
-class TranslationSchema extends TranslationColumns
+#[Table('translation_states')]
+class TranslationStateSchema extends TranslationStateColumns
 {
     use IntegerMorphKey; // or UuidMorphKey, UlidMorphKey, StringMorphKey
 
@@ -108,7 +114,7 @@ While both are registered, DB Schema refuses with an error naming both classes, 
 
 ## Making a model translatable
 
-A translatable model has three parts: the `TranslatableModel` interface, a storage trait, and the `#[Translatable]` attribute listing the translatable attributes.
+A translatable model has three parts: the `TranslatableModel` interface, a storage trait, and the `#[Translatable]` attribute listing the translatable attributes. `#[Translatable([...])]` is content-dimensions' `#[Dimensional('locale', [...])]`, and the storage traits are content-dimensions' storages with the translation methods added, so a translatable model is a content-dimensions `DimensionalModel` too.
 
 ### JSON storage
 
@@ -145,11 +151,11 @@ class GrapeSchema extends Schema
 
 The examples declare tables with DB Schema; a Laravel migration with the same columns works the same way.
 
-A column holds an object keyed by locale: `{"en": "Saperavi", "ka": "საფერავი"}`. Do not add casts for these columns.
+A column holds an object keyed by coordinate: `{"locale:en": "Saperavi", "locale:ka": "საფერავი"}`. Do not add casts for these columns.
 
 ### Table storage
 
-Translations live in a separate table with one row per locale.
+Translations live in a separate table with one row per locale (per coordinate, for [attributes that vary by more](#other-dimensions)).
 
 ```php
 use Tipi\Translations\Concerns\HasTableTranslations;
@@ -169,7 +175,7 @@ class WineTranslation extends Model
 ```php
 #[Table('wine_translations', model: WineTranslation::class)]
 #[Timestamps]
-#[Unique(columns: ['wine_id', 'locale_code'])]
+#[Unique(columns: ['wine_id', 'coordinate'])]
 class WineTranslationSchema extends Schema
 {
     #[Id]
@@ -179,8 +185,8 @@ class WineTranslationSchema extends Schema
     #[ForeignKey(on: WineSchema::class, onDelete: 'cascade')]
     public int $wine_id;
 
-    #[Column(length: 16)]
-    public string $locale_code;
+    #[Column(length: 255)]
+    public string $coordinate;
 
     #[Column(length: 255)]
     public ?string $name;
@@ -193,13 +199,13 @@ class WineTranslationSchema extends Schema
 By convention the translation model is the model's class name plus `Translation`, in the same namespace. To use another model or foreign key, define the relation yourself:
 
 ```php
-public function translations(): HasMany
+public function dimensionalValues(): HasMany
 {
     return $this->hasMany(WineText::class, 'wine_id');
 }
 ```
 
-The translation table needs the foreign key, a `locale_code` column (16 characters fit every locale code Localization accepts) and one **nullable** column per translatable attribute. The unique index on the foreign key and `locale_code` is required: rows are written with upserts against it, it keeps one row per locale, and every read and query uses it. A foreign key constraint with `cascadeOnDelete()` is recommended: the package deletes rows with the model, and the constraint also covers deletes that bypass Eloquent.
+The translation table needs the foreign key, a `coordinate` column holding the coordinate key (`locale:en`, or `locale:en|market:russia` for attributes that vary by a market too) and one **nullable** column per translatable attribute. The unique index on the foreign key and `coordinate` is required: rows are written with upserts against it, it keeps one row per locale, and every read and query uses it. A foreign key constraint with `cascadeOnDelete()` is recommended: the package deletes rows with the model, and the constraint also covers deletes that bypass Eloquent.
 
 Rows are written with upsert queries, so the translation model's casts and mutators apply, but its model events and `$touches` don't run.
 
@@ -217,16 +223,16 @@ class Region extends Model implements TranslatableModel
 }
 ```
 
-Enable the package's `translations` table (`shared.register_schema`), then generate and run its migration (see [Installation](#installation)). The table has `translatable_type`, `translatable_id`, `locale_code`, `attribute`, a JSON `value` and timestamps, with a unique index on the first four.
+Enable content-dimensions' `dimensional_values` table (`tipi.content-dimensions.shared.register_schema`), then generate and run its migration (see [Installation](#installation)). The table has `owner_type`, `owner_id`, `attribute`, `coordinate`, a JSON `value` and timestamps, with a unique index on the first four. Its model and connection are configured in content-dimensions (`shared.model`).
 
 - Values are JSON, as in JSON storage: strings, numbers, booleans and arrays keep their type, and queries compare them the same way. There are no per-attribute casts or column types.
-- The rows are the `translations` relation (`MorphMany` of `Tipi\Translations\Models\Translation`). Eager load it like table storage's.
-- `translatable_type` is the model's [morph class](https://laravel.com/docs/eloquent-relationships#custom-polymorphic-types): the class name, or its alias in the morph map. Use a morph map (`Relation::enforceMorphMap()`) so renaming a class doesn't strand its rows. A subclass is its own morph class unless mapped, so its rows are separate from its parent's.
-- The `Translation` model is for reading across models (reports, exports, "everything missing in Georgian"). Write through the translatable models.
+- The rows are the `dimensionalValues` relation (`MorphMany` of `Tipi\ContentDimensions\Models\DimensionalValue`). Eager load it like table storage's.
+- `owner_type` is the model's [morph class](https://laravel.com/docs/eloquent-relationships#custom-polymorphic-types): the class name, or its alias in the morph map. Use a morph map (`Relation::enforceMorphMap()`) so renaming a class doesn't strand its rows. A subclass is its own morph class unless mapped, so its rows are separate from its parent's.
+- The `DimensionalValue` model is for reading across models (reports, exports, "everything missing in Georgian"). Write through the translatable models.
 
 #### Model keys and morph types
 
-`translatable_id` has one type per table, set by `polymorphic.key_type` in `config/tipi/translations.php` before generating the migration. It applies to the shared table and the translation states table.
+The key column has one type per table, set before generating the migration: `polymorphic.key_type` in `config/tipi/content-dimensions.php` for the shared table's `owner_id`, and in `config/tipi/translations.php` for the states table's `translatable_id`. Set both to the same type if you use both tables.
 
 | `polymorphic.key_type` | Column (MySQL / PostgreSQL / SQLite) | Models |
 |---|---|---|
@@ -236,7 +242,7 @@ Enable the package's `translations` table (`shared.register_schema`), then gener
 | `'ulid'` | `char(26)` / `char(26)` / `varchar` | ULID keys (`HasUlids`) |
 | `'string'` | `varchar(64)` | **any mix** of integer, UUID, ULID and string keys |
 
-Use `'string'` when your translatable models mix key types. Keys are then stored and compared as strings: the package's relation casts the model's key in its subqueries, so PostgreSQL's strict typing and MySQL's indexes both work, including in `has()`, `whereHas()` and `withCount()`. A model whose key type or value doesn't fit the column throws `InvalidTranslatableModelException` before any query, because databases would otherwise reject it, find nothing or store a wrong value depending on the engine.
+Use `'string'` when your translatable models mix key types. Keys are then stored and compared as strings: the package's relation casts the model's key in its subqueries, so PostgreSQL's strict typing and MySQL's indexes both work, including in `has()`, `whereHas()` and `withCount()`. A model whose key type or value doesn't fit the column throws before any query (content-dimensions' `InvalidDimensionalModelException` for the shared table, `InvalidTranslatableModelException` for states), because databases would otherwise reject it, find nothing or store a wrong value depending on the engine.
 
 The key type must match the columns: change it only together with them. `schema:generate` then plans the column change like any other.
 
@@ -250,11 +256,12 @@ A polymorphic table can't have a foreign key. The package makes up for it where 
 Rows are still left behind when a model is deleted **without Eloquent**: `Region::query()->delete()`, raw SQL, `DB::table(...)`, or a database cascade from another table. Remove them with:
 
 ```bash
-php artisan translations:prune-orphans --pretend   # count them
-php artisan translations:prune-orphans             # delete them
+php artisan content-dimensions:prune-orphans --pretend   # shared values: count them
+php artisan content-dimensions:prune-orphans             # delete them
+php artisan translations:prune-orphans                   # translation states (--pretend too)
 ```
 
-It checks every type in the shared and states tables against its model's table, and skips (and reports) types without a model class, so it never deletes data it can't verify. Schedule it if your application deletes models in bulk.
+Each checks every type in its table against its model's table, and skips (and reports) types without a model class, so it never deletes data it can't verify. Schedule them if your application deletes models in bulk.
 
 `#[Translatable]` is inherited: a subclass of `Wine` is translatable without repeating it.
 
@@ -391,6 +398,8 @@ $this->app->scoped(FallbackPolicy::class, RegionalFallbackPolicy::class);
 ```
 
 Return `[]` to disable fallback entirely. Laravel's `app.fallback_locale` is not used: Localization owns locales.
+
+The policy is the fallback chain of the `locale` dimension, so content-dimensions' reads and queries (`$wine->at(locale: 'de')`, `whereDimensional()`) use it too. `ContextFallbackPolicy` depends on the current locale context, which doesn't suit content-dimensions' resolved variants (they store the fallback of the context that wrote them): `content-dimensions:status` warns about it. Bind a policy that doesn't implement `ContextualFallbacks` for models with variants.
 
 ## Writing translations
 
@@ -557,7 +566,7 @@ On every attempt the callback runs again, with all its model events and listener
 - soft deletes keep everything, `restore()` brings the model back with its translations, `forceDelete()` removes them;
 - JSON storage needs nothing: the translations are the model's row.
 
-Deletes that bypass Eloquent (query builder, raw SQL) don't touch translation rows. Table storage's foreign key with `cascadeOnDelete()` covers them; for shared storage and states, run [`translations:prune-orphans`](#integrity-without-a-foreign-key).
+Deletes that bypass Eloquent (query builder, raw SQL) don't touch translation rows. Table storage's foreign key with `cascadeOnDelete()` covers them; for shared storage and states, run [the prune commands](#integrity-without-a-foreign-key).
 
 ## Querying
 
@@ -611,7 +620,7 @@ Operands must be strings, finite numbers, backed enums (compared by value) or `S
 
 MySQL and PostgreSQL normalize JSON objects, so an array value's keys may come back in another order (JSON and shared storage). Compare such values by content, not order.
 
-**Translatable attributes aren't columns.** A `where()`, `whereIn()`, `whereNull()`, `whereColumn()` or `orderBy()` on a translatable attribute throws `TranslatableColumnQueryException`. JSON storage would compare the whole JSON object, and table storage has no such column, so these queries would fail or silently match nothing. The common trap is `Wine::firstOrCreate(['name' => 'Saperavi'])`, which would create a duplicate on every call. Look models up by a column, and put translatable attributes in the *values* argument. JSON paths such as `where('name->en', ...)` are left alone, and `withoutGlobalScope(TranslatableColumnGuard::class)` skips the check.
+**Translatable attributes aren't columns.** A `where()`, `whereIn()`, `whereNull()`, `whereColumn()` or `orderBy()` on a translatable attribute throws content-dimensions' `DimensionalColumnQueryException`. JSON storage would compare the whole JSON object, and table storage has no such column, so these queries would fail or silently match nothing. The common trap is `Wine::firstOrCreate(['name' => 'Saperavi'])`, which would create a duplicate on every call. Look models up by a column, and put translatable attributes in the *values* argument. JSON paths such as `where('name->locale:en', ...)` are left alone, and `withoutGlobalScope(DimensionalColumnGuard::class)` skips the check.
 
 Query builder writes (`Wine::query()->update()`, `insert()`, `upsert()`) bypass the model, as in Laravel. They write raw columns, which table and shared storage don't have and JSON storage stores as whole objects. The package doesn't offer bulk translation writes; save models.
 
@@ -619,11 +628,12 @@ Query builder writes (`Wine::query()->update()`, `insert()`, `upsert()`) bypass 
 
 **JSON storage** never queries: translations arrive with the model.
 
-**Table and shared storage** read from the `translations` relation. Eager load it when reading many models:
+**Table and shared storage** read from the `dimensionalValues` relation. Eager load it when reading many models:
 
 ```php
-$wines = Wine::with('translations')->get();   // 2 queries, however many wines
-$wines = Wine::withTranslations()->get();     // the same; a no-op for JSON storage
+$wines = Wine::withTranslations()->get();         // every locale: 2 queries, however many wines; a no-op for JSON storage
+$wines = Wine::with('dimensionalValues')->get();  // the same
+$wines = Wine::withDimensionalValues()->get();    // only the rows reads at the current context need
 ```
 
 Once loaded, every locale is in memory. Reading any locale, with or without fallback, and serializing cost no further queries. Without eager loading, each model loads its rows on first read (N+1). With `Model::preventLazyLoading()`, Laravel reports it as usual. `Model::automaticallyEagerLoadRelationships()` works too.
@@ -636,17 +646,17 @@ Writes stay small:
 | Table | 1 insert + 1 upsert | 1 model update (`updated_at`) + 1 row lock + 1 upsert |
 | Shared | 1 insert + 1 upsert | 1 model update (`updated_at`) + 1 row lock + 1 upsert |
 
-With [translation states](#translation-states), a save adds one query to load the states (if not loaded) and one insert or update per changed locale whose state changes; the model's row is locked once per save, not again for each state. A table-storage save writes one upsert for each set of changed attributes, so usually one for all changed locales. Removing every value of a locale adds one update and one delete. A shared-storage save writes one upsert for all set values and one delete for all removed values. Deleting a model costs one row lock and one delete per translation table. If the `translations` relation was loaded, it is reloaded after the write (one query), so the model shows exactly what is stored.
+With [translation states](#translation-states), a save adds one query to load the states (if not loaded) and one insert or update per changed locale whose state changes; the model's row is locked once per save, not again for each state. A table-storage save writes one upsert for each set of changed attributes, so usually one for all changed locales. Removing every value of a locale adds one update and one delete. A shared-storage save writes one upsert for all set values and one delete for all removed values. Deleting a model costs one row lock and one delete per translation table. If the `dimensionalValues` relation was loaded, it is reloaded after the write (one query), so the model shows exactly what is stored.
 
 On SQLite, which has no row locks, each row lock is one more statement: a write that matches no row and takes the database's write lock (see [Read-modify-write](#read-modify-write)).
 
 Unchanged values aren't written. Setting a value back to what is stored is no change at all. On MySQL an upsert can use up auto-increment values without inserting a row, so keep the translation table's default 64-bit `id()`.
 
-**Don't constrain the eager-loaded relation** (`with(['translations' => fn ($q) => $q->where('locale_code', 'ka')])`). Translations are read from it, so locales left out would read as missing.
+**Don't constrain the eager-loaded relation** yourself (`with(['dimensionalValues' => fn ($q) => $q->where('coordinate', 'locale:ka')])`). Translations are read from it, so locales left out would read as missing. `withDimensionalValues()` constrains it safely.
 
 ## Serialization and APIs
 
-`toArray()` and `toJson()` serialize translatable attributes exactly like `$wine->name`: the current locale, with fallback. `$hidden`, `$visible` and `makeHidden()` apply as usual. Every storage produces the same output: the raw JSON columns and the `translations` rows are not included (`makeVisible('translations')` if you do want the rows).
+`toArray()` and `toJson()` serialize translatable attributes exactly like `$wine->name`: the current locale, with fallback. `$hidden`, `$visible` and `makeHidden()` apply as usual. Every storage produces the same output: the raw JSON columns and the value rows are not included (`makeVisible('dimensionalValues')` if you do want the rows, under `dimensional_values`).
 
 For an API that returns every translation, use `getAllTranslations()`. It has the same shape `fillTranslations()` accepts, so a payload round-trips:
 
@@ -695,7 +705,7 @@ Authorization is your application's: use policies as for any model. The package 
 | Cross-model tooling (progress, exports, "missing in Georgian") | per table | per table | one query on one table |
 | Best for | small models, settings, taxonomies; fastest reads | content that is searched, sorted or constrained: products, articles | many translatable models, packages and CMS-like apps, translation workflows |
 
-**Measured** with the package's benchmark (`vendor/bin/pest tests/Benchmarks`), 20,000 models per storage, two attributes in three locales, and 30,000 other models' rows in the shared table. Median milliseconds:
+**Measured** with 0.4 (before content-dimensions, whose queries rank candidates in one subquery; see its `docs/query-performance.md`) with the package's benchmark (`vendor/bin/pest tests/Benchmarks`), 20,000 models per storage, two attributes in three locales, and 30,000 other models' rows in the shared table. Median milliseconds:
 
 | | JSON | Table | Shared |
 |---|---|---|---|
@@ -783,34 +793,52 @@ A source describes one value. A save that changes a translation without setting 
 
 The states table is polymorphic, like shared storage: its `translatable_id` follows [`polymorphic.key_type`](#model-keys-and-morph-types), and [`translations:prune-orphans`](#integrity-without-a-foreign-key) cleans up after deletes that bypass Eloquent.
 
+## Other dimensions
+
+A translatable attribute may vary by other dimensions of content-dimensions too: a bottle name by locale and market, say. Register the other dimension with content-dimensions (its `dimensions` configuration) and declare it beside `#[Translatable]`:
+
+```php
+use Tipi\ContentDimensions\Attributes\Dimensional;
+
+#[Translatable(['name', 'bottle_name'])]
+#[Dimensional('market', ['bottle_name'])]
+class Wine extends Model implements TranslatableModel
+{
+    use HasTableTranslations;
+}
+```
+
+**Translation methods address the locale; every other dimension comes from the current context**, as `$wine->at(locale: 'ka')` does. In the Russian market, `getTranslation('bottle_name', 'ka')` reads `locale:ka|market:russia`, `setTranslation()` writes it, `whereTranslation()` compares it, and `getAllTranslations()` shows each locale's values in the current market. `fallback: true` falls back across both dimensions, in content-dimensions' fallback order. Use content-dimensions' methods to address another market (`$wine->at(locale: 'ka', market: 'georgia')`, `getDimensionalValue()`, `whereDimensional()`).
+
+- **States** cover every value of their locale, in any market: a change of a bottle name at `locale:ka|market:russia` marks `ka` current, and a locale keeps its state while any market has a value. `markOtherTranslationsOutdated()` marks the locales that have a value in any market.
+- **Drafts and sources** are per attribute and locale, so they take only attributes that vary by the locale alone. For the others they throw `InvalidTranslatableModelException`.
+- **`copyTranslations(from: 'de', to: 'de-AT')`** copies a locale's values in every market (and the values of attributes that vary by the locale alone). Values already in the target locale are kept unless `overwrite: true`.
+
+Everything else of content-dimensions works on translatable models as is: write helpers (`copyDimensionalValues()`, `inheritDimensionalValues()`), `getDimensionalChanges()`, dimensional relations, resolved variants. Locale codes must fit content-dimensions' coordinates (letters, digits, `.`, `_` and `-`), which Localization's configured codes do.
+
 ## Common mistakes and edge cases
 
 - **Filling edit forms with `$wine->name`.** It returns the fallback text when the locale is missing, and saving the form would store English text as the Georgian translation. Fill forms with `getTranslation($attribute, $locale)` or `getTranslations($locale)`.
 - **Assigning in the wrong locale.** `$wine->name = ...` and `Wine::create(['name' => ...])` write the *current* locale, which in an admin panel is the editor's interface language. Use `setTranslation()` / `fillTranslations()` when the target locale isn't the current one.
 - **`null` vs `''`.** `''` is a translation and blocks fallback. Clear a value with `null` (empty form fields already arrive as `null`).
-- **Constraining eager loads** of `translations` makes the left-out locales read as missing.
+- **Constraining eager loads** of `dimensionalValues` yourself makes the left-out locales read as missing: use `withDimensionalValues()`.
 - **Overriding `save()`** on a translatable model: call `parent::save($options)`. Translations are written either way, but a `save()` declared on the model class replaces the package's transaction and failure recovery. Prefer model events.
 - **Looking up by a translatable attribute** with `where()` or `firstOrCreate()` throws: use `whereTranslation()`, and pass translations in `firstOrCreate()`'s second argument.
 - **Casting JSON translation columns** (`'name' => 'array'`) is unnecessary and should be removed: the trait reads and writes those columns itself.
 - **Locales removed from the registry.** Their stored data can't be read or written by locale (`LocaleNotFoundException`) but still appears in `getAllTranslations()`, so you can migrate or clean it up.
-- **Stale models.** A model shows what it loaded, like any Eloquent model, until it is saved or refreshed. Saving never overwrites other processes' locales or attributes. After a save, a JSON-storage model shows the merged columns, and a table-storage model with loaded `translations` reloads them.
+- **Stale models.** A model shows what it loaded, like any Eloquent model, until it is saved or refreshed. Saving never overwrites other processes' locales or attributes. After a save, a JSON-storage model shows the merged columns, and a table-storage model with loaded `dimensionalValues` reloads them.
 - **UUID or ULID keys** with shared storage or translation states: set [`polymorphic.key_type`](#model-keys-and-morph-types) before generating the migration. Use `'string'` if your models mix key types.
 - **Renaming a model class** with shared storage or states strands its rows unless the type is in the morph map. Map translatable models from the start.
-- **Bulk deletes** (`Model::query()->delete()`) skip the package: run `translations:prune-orphans` for shared storage and states.
+- **Bulk deletes** (`Model::query()->delete()`) skip the package: run `content-dimensions:prune-orphans` for shared storage and `translations:prune-orphans` for states.
 
 ## Configuration
 
-`config/tipi/translations.php` (publish with `--tag=translations-config`, read under `tipi.translations`) configures the package's own tables. Every group may be overridden partially: options you leave out keep the defaults, also with `php artisan config:cache`.
+`config/tipi/translations.php` (publish with `--tag=translations-config`, read under `tipi.translations`) configures the package's own table, for translation states. Shared storage is configured in content-dimensions (`config/tipi/content-dimensions.php`, `shared`). Every group may be overridden partially: options you leave out keep the defaults, also with `php artisan config:cache`.
 
 ```php
-'shared' => [
-    'register_schema' => false,                               // true: declare the table with DB Schema
-    'model' => \Tipi\Translations\Models\Translation::class,   // or a subclass: its table and connection
-],
-
 'states' => [
-    'register_schema' => false,
-    'model' => \Tipi\Translations\Models\TranslationState::class,
+    'register_schema' => false,                                // true: declare the table with DB Schema
+    'model' => \Tipi\Translations\Models\TranslationState::class,  // or a subclass: its table and connection
     'status_enum' => null,                                     // a backed enum class, e.g. App\Enums\TranslationStatus::class
 ],
 
@@ -819,7 +847,7 @@ The states table is polymorphic, like shared storage: its `translatable_id` foll
 ],
 ```
 
-The configuration is validated as a whole when it is first used (never while the application boots, and not at all by requests that only read JSON or table storage). Unknown keys and values of the wrong type throw `InvalidTranslationsConfigurationException` naming the key: nothing is cast, so `'register_schema' => 1` is an error, not `true`. Code that needs the configuration depends on its objects (`Config\TranslationsConfig` and its groups `SharedTableConfig`, `StatesConfig`, `PolymorphicConfig`, each bound in the container) instead of reading `config()`.
+The configuration is validated as a whole when it is first used (never while the application boots, and not at all by requests that only read JSON or table storage). Unknown keys and values of the wrong type throw `InvalidTranslationsConfigurationException` naming the key: nothing is cast, so `'register_schema' => 1` is an error, not `true`. Code that needs the configuration depends on its objects (`Config\TranslationsConfig` and its groups `StatesConfig` and `PolymorphicConfig`, each bound in the container) instead of reading `config()`. A `shared` group, which 0.4 had, is refused with a pointer to content-dimensions.
 
 ## Public API
 
@@ -827,15 +855,19 @@ Supported, and changed only in a new minor version before 1.0 (with an upgrade n
 
 | Area | API |
 |---|---|
-| Models | `Attributes\Translatable`, `Contracts\TranslatableModel`, the traits `Concerns\HasJsonTranslations`, `HasTableTranslations`, `HasSharedTableTranslations` and `HasTranslationStates` with their public methods and query scopes, `Models\Translation`, `Models\TranslationState` |
-| Reading and fallback | `ResolvedTranslation`, `Contracts\FallbackPolicy`, `ContextFallbackPolicy` |
-| Validation and queries | `Rules\Translations`, `Support\TranslatableColumnGuard` (for `withoutGlobalScope()`) |
-| Configuration | `config/tipi/translations.php`, `Config\TranslationsConfig`, `SharedTableConfig`, `StatesConfig`, `PolymorphicConfig`, `Support\MorphKeyType` (cases, `translationSchema()`, `stateSchema()`) |
-| Schemas | `Schemas\TranslationColumns`, `Schemas\TranslationStateColumns`, `Schemas\MorphKeys\*MorphKey`, the concrete `Schemas\*KeyTranslationSchema` and `*KeyTranslationStateSchema` classes (to reference by class) |
-| Commands | `translations:prune-orphans` and its options |
+| Models | `Attributes\Translatable`, `Contracts\TranslatableModel`, the traits `Concerns\HasJsonTranslations`, `HasTableTranslations`, `HasSharedTableTranslations` and `HasTranslationStates` with their public methods and query scopes, `Models\TranslationState` |
+| Reading and fallback | `ResolvedTranslation`, `Contracts\FallbackPolicy`, `ContextFallbackPolicy`, `LocaleDimension` |
+| Validation | `Rules\Translations` |
+| Configuration | `config/tipi/translations.php`, `Config\TranslationsConfig`, `StatesConfig`, `PolymorphicConfig`, `Support\MorphKeyType` (cases, `stateSchema()`) |
+| Schemas | `Schemas\TranslationStateColumns`, `Schemas\MorphKeys\*MorphKey`, the concrete `Schemas\*KeyTranslationStateSchema` classes (to reference by class) |
+| Commands | `translations:prune-orphans` and `translations:upgrade`, with their options |
 | Exceptions | everything in `Exceptions`, all implementing `TranslationException` |
 
-Everything marked `@internal` is not: the storage primitives and hooks the traits add to your models as protected methods, `TranslationLocales`, `Support\JsonTranslationSql`, `StringKeyMorphMany`, `TranslatableAttributes`, `Schemas\ConfiguredTable`, `Concerns\ValidatesConfiguration`, the command class, and `MorphKeyType`'s key checks. Don't call or override them.
+Everything marked `@internal` is not: the hooks `HasTranslationStates` adds to your models for content-dimensions, `TranslationLocales`, `StringKeyMorphMany`, `TranslatableAttributes`, `Schemas\ConfiguredTable`, `Concerns\ValidatesConfiguration`, the command classes, and `MorphKeyType`'s key checks. Don't call or override them. What content-dimensions provides is its public API, documented in its README.
+
+## Upgrading from 0.4
+
+0.5 stores translations in content-dimensions' formats: JSON keys and table coordinates are prefixed with the dimension (`{"locale:en": …}`), and shared storage uses content-dimensions' table. `php artisan translations:upgrade` converts what 0.4 stored, in place; running it again changes nothing. The steps are in the [CHANGELOG](CHANGELOG.md#upgrading-from-04).
 
 ## Development
 

@@ -6,7 +6,7 @@ use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
-use Tipi\Translations\Models\Translation;
+use Tipi\ContentDimensions\Models\DimensionalValue;
 use Tipi\Translations\Tests\Fixtures\Models\StatefulJsonArticle;
 use Tipi\Translations\Tests\Fixtures\Models\StatefulSharedArticle;
 use Tipi\Translations\Tests\Fixtures\Models\StatefulTableArticle;
@@ -122,6 +122,6 @@ it('runs the whole callback again, events included, when the application retries
         ->and(reload($article)->getTranslationState('ka'))->not->toBeNull();
 
     if ($class === StatefulSharedArticle::class) {
-        expect(Translation::query()->count())->toBe(2);
+        expect(DimensionalValue::query()->count())->toBe(2);
     }
 })->with('retry storages');

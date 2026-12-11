@@ -10,7 +10,7 @@ use Tipi\Translations\Tests\TestCase;
 
 /**
  * A minimal Laravel application in a temporary directory, with DB Schema,
- * Localization and this package as its only packages, run in separate
+ * Localization, content-dimensions and this package as its only packages, run in separate
  * processes: its configuration files, "php artisan" and a probe that
  * handles one HTTP request and reports what the request loaded.
  *
@@ -23,8 +23,9 @@ final class TemporaryApplication
 
     /**
      * @param  array<string, mixed>  $translations  The application's config/tipi/translations.php.
+     * @param  array<string, mixed>|null  $contentDimensions  Its config/tipi/content-dimensions.php (null: none).
      */
-    public static function create(array $translations): self
+    public static function create(array $translations, ?array $contentDimensions = null): self
     {
         $app = new self(TestCase::temporaryDirectory().'/app');
         $root = dirname(__DIR__, 2);
@@ -43,6 +44,7 @@ final class TemporaryApplication
                 ->withProviders([
                     Tipi\DbSchema\DbSchemaServiceProvider::class,
                     Tipi\Localization\LocalizationServiceProvider::class,
+                    Tipi\ContentDimensions\ContentDimensionsServiceProvider::class,
                     Tipi\Translations\TranslationsServiceProvider::class,
                 ], withBootstrapProviders: false)
                 ->withMiddleware()
@@ -80,9 +82,11 @@ final class TemporaryApplication
             $loaded = array_values(array_filter(
                 get_declared_classes(),
                 fn (string $class): bool => (str_starts_with($class, 'Tipi\\DbSchema\\') && $class !== Tipi\DbSchema\DbSchemaServiceProvider::class)
-                    || str_starts_with($class, 'Tipi\\Translations\\Schemas\\'),
+                    || str_starts_with($class, 'Tipi\\Translations\\Schemas\\')
+                    || str_starts_with($class, 'Tipi\\ContentDimensions\\Schemas\\'),
             ));
             $resolved = $app->resolved(Tipi\Translations\Config\TranslationsConfig::class);
+            $dimensionsResolved = $app->resolved(Tipi\ContentDimensions\Config\ContentDimensionsConfig::class);
             $connections = array_keys($app['db']->getConnections());
 
             try {
@@ -98,9 +102,8 @@ final class TemporaryApplication
                 'status' => $response->getStatusCode(),
                 'body' => $response->getContent(),
                 'config_resolved_by_request' => $resolved,
+                'content_dimensions_config_resolved_by_request' => $dimensionsResolved,
                 'config' => [
-                    'shared.register_schema' => $config->shared->registerSchema,
-                    'shared.model' => $config->shared->model,
                     'states.register_schema' => $config->states->registerSchema,
                     'states.model' => $config->states->model,
                     'states.status_enum' => $config->states->statusEnum,
@@ -117,6 +120,10 @@ final class TemporaryApplication
         $app->put('config/session.php', "<?php\n\nreturn ['driver' => 'array'];\n");
         $app->put('config/tipi/db-schema.php', '<?php return '.var_export(['discover' => ["{$root}/tests/Fixtures/Schemas" => 'Tipi\\Translations\\Tests\\Fixtures\\Schemas']], true).";\n");
         $app->put('config/tipi/translations.php', '<?php return '.var_export($translations, true).";\n");
+
+        if ($contentDimensions !== null) {
+            $app->put('config/tipi/content-dimensions.php', '<?php return '.var_export($contentDimensions, true).";\n");
+        }
         $app->put('database/database.sqlite', '');
 
         return $app;

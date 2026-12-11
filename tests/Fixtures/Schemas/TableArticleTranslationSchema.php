@@ -18,7 +18,7 @@ use Tipi\DbSchema\Schema;
  */
 #[Table('table_article_translations')]
 #[Timestamps]
-#[Unique(columns: ['table_article_id', 'locale_code'])]
+#[Unique(columns: ['table_article_id', 'coordinate'])]
 final class TableArticleTranslationSchema extends Schema
 {
     #[Id]
@@ -27,8 +27,8 @@ final class TableArticleTranslationSchema extends Schema
     #[ForeignId]
     public int $table_article_id;
 
-    #[Column(length: 12)]
-    public string $locale_code;
+    #[Column(length: 255)]
+    public string $coordinate;
 
     #[Column(length: 255)]
     public ?string $title;

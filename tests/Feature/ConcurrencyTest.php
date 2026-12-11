@@ -6,8 +6,8 @@ use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
+use Tipi\ContentDimensions\Models\DimensionalValue;
 use Tipi\Translations\Exceptions\TranslationLockException;
-use Tipi\Translations\Models\Translation;
 use Tipi\Translations\Models\TranslationState;
 use Tipi\Translations\Tests\Fixtures\Models\CastArticle;
 use Tipi\Translations\Tests\Fixtures\Models\CastArticleTranslation;
@@ -209,7 +209,7 @@ it('inserts a missing locale once when two writers add it at the same time', fun
         ->and(reload($article)->getTranslations('ka'))->toBe(['title' => 'საფერავი', 'body' => 'წითელი']);
 
     if (is_a($class, TableArticle::class, true)) {
-        expect(TableArticleTranslation::query()->where('locale_code', 'ka')->count())->toBe(1);
+        expect(TableArticleTranslation::query()->where('coordinate', 'locale:ka')->count())->toBe(1);
     }
 })->with('concurrent models');
 
@@ -270,7 +270,7 @@ function remainingRows(): int
 {
     return CastArticleTranslation::query()->count()
         + TableArticleTranslation::query()->count()
-        + Translation::query()->count()
+        + DimensionalValue::query()->count()
         + TranslationState::query()->count();
 }
 

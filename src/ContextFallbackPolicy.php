@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tipi\Translations;
 
+use Tipi\ContentDimensions\Contracts\ContextualFallbacks;
 use Tipi\Localization\LocaleContexts;
 use Tipi\Localization\LocaleRegistry;
 use Tipi\Translations\Contracts\FallbackPolicy;
@@ -19,8 +20,12 @@ use Tipi\Translations\Contracts\FallbackPolicy;
  * defaults to English). The global default is the authoring language, and
  * Localization guarantees every context supports it. Both are always
  * active, so fallback never shows content in a disabled locale.
+ *
+ * Because the chain depends on the current context, it doesn't suit
+ * content-dimensions' variants, which store the fallback of the context
+ * that wrote them: bind a policy without ContextualFallbacks for those.
  */
-final readonly class ContextFallbackPolicy implements FallbackPolicy
+final readonly class ContextFallbackPolicy implements ContextualFallbacks, FallbackPolicy
 {
     public function __construct(
         private LocaleContexts $contexts,
@@ -38,5 +43,10 @@ final readonly class ContextFallbackPolicy implements FallbackPolicy
         }
 
         return $fallbacks;
+    }
+
+    public function fallbacksDependOnContext(): bool
+    {
+        return true;
     }
 }

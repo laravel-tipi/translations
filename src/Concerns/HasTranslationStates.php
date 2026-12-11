@@ -10,11 +10,14 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Arr;
+use Tipi\ContentDimensions\Coordinate;
 use Tipi\Support\Locale;
+use Tipi\Translations\Attributes\Translatable;
 use Tipi\Translations\Config\StatesConfig;
 use Tipi\Translations\Exceptions\AttributeNotTranslatableException;
 use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
 use Tipi\Translations\Models\TranslationState;
+use Tipi\Translations\Support\TranslatableAttributes;
 
 /**
  * Editorial state per translated locale: whether it is outdated, an
@@ -25,6 +28,15 @@ use Tipi\Translations\Models\TranslationState;
  * current, a changed translation saved without a source loses its old
  * one, and a locale that lost all its values loses its state unless it
  * has drafts.
+ *
+ * A state covers every value of its locale, in any context: a change of
+ * a bottle name at locale:ka|market:russia marks "ka" current. Drafts and
+ * sources are per attribute and locale, so they take only attributes that
+ * vary by the locale alone.
+ *
+ * It takes part in save(), lockTranslationsForUpdate() and delete()
+ * through content-dimensions' extension hooks (see "Building on this
+ * package" in its README).
  *
  * @mixin Model
  */
@@ -97,7 +109,7 @@ trait HasTranslationStates
     {
         $source = $this->translationLocales()->code($source);
 
-        foreach ($this->getTranslatedLocales() as $locale) {
+        foreach ($this->localesWithTranslations() as $locale) {
             if ($locale !== $source) {
                 $this->markTranslationOutdated($locale);
             }
@@ -260,22 +272,109 @@ trait HasTranslationStates
         if (! $this->isTranslatableAttribute($attribute)) {
             throw new AttributeNotTranslatableException(static::class, $attribute);
         }
+
+        if (! TranslatableAttributes::variesByLocaleAlone(static::class, $attribute)) {
+            throw InvalidTranslatableModelException::stateOfMultiDimensionalAttribute(static::class, $attribute);
+        }
+    }
+
+    /*
+     | content-dimensions extension hooks
+     */
+
+    /**
+     * Unsaved drafts and sources: save() writes them even when no value
+     * changed, and the lock refuses to start while there are any.
+     *
+     * @internal
+     */
+    public function hasPendingDimensionalExtensionWrites(): bool
+    {
+        return $this->translationStateChanges !== [];
+    }
+
+    /**
+     * @return array<string, array<string, array<string, mixed>>>
+     *
+     * @internal
+     */
+    public function dimensionalExtensionSnapshot(): array
+    {
+        return $this->translationStateChanges;
+    }
+
+    /**
+     * After a failed save or lock: what was pending is pending again, and
+     * the states, which writes change in place, are loaded again.
+     *
+     * @internal
+     */
+    public function restoreDimensionalExtensions(mixed $snapshot): void
+    {
+        $this->translationStateChanges = is_array($snapshot) ? $snapshot : [];
+        $this->unsetRelation('translationStates');
+    }
+
+    /**
+     * @param  array<string, array<string, mixed>>  $changes  Coordinate key => attribute => value.
+     *
+     * @internal
+     */
+    public function dimensionalValuesWrittenExtension(array $changes): void
+    {
+        $byLocale = [];
+
+        foreach ($changes as $key => $attributes) {
+            $coordinate = Coordinate::fromKey((string) $key);
+
+            if ($coordinate->has(Translatable::DIMENSION)) {
+                $byLocale[$coordinate->get(Translatable::DIMENSION)] = [...$byLocale[$coordinate->get(Translatable::DIMENSION)] ?? [], ...$attributes];
+            }
+        }
+
+        $this->syncTranslationStates($byLocale);
+    }
+
+    /**
+     * @internal
+     */
+    public function writeDimensionalExtensions(): void
+    {
+        $this->writeTranslationStateChanges();
+    }
+
+    /**
+     * Drafts and sources are read, decided and written too.
+     *
+     * @internal
+     */
+    public function reloadDimensionalExtensionsForUpdate(): void
+    {
+        $this->setRelation('translationStates', $this->translationStates()->lockForUpdate()->get());
+    }
+
+    /**
+     * @return list<string>
+     *
+     * @internal
+     */
+    public function dimensionalExtensionRowRelations(): array
+    {
+        return ['translationStates'];
     }
 
     /**
      * Inside save()'s transaction, after the model row and translations:
      * merge the pending draft and source changes into the locked state
      * rows. Other attributes' values written meanwhile are kept.
-     *
-     * @internal
      */
-    protected function writeTranslationStateChanges(): void
+    private function writeTranslationStateChanges(): void
     {
         if ($this->translationStateChanges === []) {
             return;
         }
 
-        $this->lockTranslationOwnerOrFail();
+        $this->lockDimensionalOwnerOrFail();
 
         foreach ($this->translationLocales()->sort($this->translationStateChanges) as $locale => $kinds) {
             $state = $this->translationStates()->where('locale_code', (string) $locale)->lockForUpdate()->first()
@@ -291,7 +390,7 @@ trait HasTranslationStates
             }
 
             if ($state->exists || $state->getAttribute('drafts') !== null || $state->getAttribute('sources') !== null) {
-                $this->ensureTranslationConnection($state);
+                $this->ensureDimensionalConnection($state);
                 $state->save();
             }
         }
@@ -301,36 +400,13 @@ trait HasTranslationStates
     }
 
     /**
-     * @return array<string, array<string, array<string, mixed>>>
-     *
-     * @internal
-     */
-    protected function pendingTranslationStateChanges(): array
-    {
-        return $this->translationStateChanges;
-    }
-
-    /**
-     * @param  array<string, array<string, array<string, mixed>>>  $changes
-     *
-     * @internal
-     */
-    protected function restoreTranslationStateChanges(array $changes): void
-    {
-        $this->translationStateChanges = $changes;
-    }
-
-    /**
-     * Called by save() with the translations it wrote: locale => attribute
-     * => value.
+     * The translations a save wrote: locale => attribute => value.
      *
      * @param  array<string, array<string, mixed>>  $changes
-     *
-     * @internal
      */
-    protected function syncTranslationStates(array $changes): void
+    private function syncTranslationStates(array $changes): void
     {
-        $translated = $this->getTranslatedLocales();
+        $translated = $this->localesWithTranslations();
 
         foreach ($changes as $locale => $attributes) {
             $locale = (string) $locale;
@@ -380,12 +456,32 @@ trait HasTranslationStates
     }
 
     /**
+     * The locales that have a value, in any context, in display order.
+     *
+     * @return list<string>
+     */
+    private function localesWithTranslations(): array
+    {
+        $locales = [];
+
+        foreach (array_keys($this->getDimensionalValues()) as $key) {
+            $coordinate = Coordinate::fromKey((string) $key);
+
+            if ($coordinate->has(Translatable::DIMENSION)) {
+                $locales[$coordinate->get(Translatable::DIMENSION)] = true;
+            }
+        }
+
+        return array_keys($this->translationLocales()->sort($locales));
+    }
+
+    /**
      * Save a state. A new state that another process created meanwhile is
      * updated instead.
      */
     private function saveTranslationState(TranslationState $state): TranslationState
     {
-        $this->ensureTranslationConnection($state);
+        $this->ensureDimensionalConnection($state);
 
         if ($state->exists) {
             $state->save();
@@ -398,7 +494,7 @@ trait HasTranslationStates
             // leaves a surrounding transaction usable, and the model's row
             // stays locked until the state is in.
             $state->getConnection()->transaction(function () use ($state): void {
-                $this->lockTranslationOwnerOrFail();
+                $this->lockDimensionalOwnerOrFail();
                 $state->save();
             });
 

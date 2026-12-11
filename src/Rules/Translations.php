@@ -21,7 +21,8 @@ use Tipi\Translations\Support\TranslatableAttributes;
  *
  * Locales must exist in the global registry, or be supported by the given
  * context. Attributes must be translatable. Validate the values themselves
- * with ordinary wildcard rules.
+ * with ordinary wildcard rules. (For payloads keyed by coordinate, use
+ * content-dimensions' DimensionalValues rule.)
  */
 final readonly class Translations implements ValidationRule
 {

@@ -19,7 +19,7 @@ class TouchingTableArticle extends TableArticle
         return $this->belongsTo(TableArticle::class, 'parent_id');
     }
 
-    public function translations(): HasMany
+    public function dimensionalValues(): HasMany
     {
         return $this->hasMany(TableArticleTranslation::class, 'table_article_id');
     }

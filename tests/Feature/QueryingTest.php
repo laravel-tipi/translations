@@ -102,7 +102,7 @@ it('plucks translated values without hydrating models', function (string $class)
 })->with('storages');
 
 it('rejects unsupported operators and directions', function (string $class): void {
-    expect(fn () => $class::whereTranslation('title', 'in', 'x')->get())->toThrow(InvalidArgumentException::class, 'Unsupported translation query operator')
+    expect(fn () => $class::whereTranslation('title', 'in', 'x')->get())->toThrow(InvalidArgumentException::class, 'query operator [in]')
         ->and(fn () => $class::whereTranslation('title', '; drop table x', 'x')->get())->toThrow(InvalidArgumentException::class)
         ->and(fn () => $class::whereTranslation('title', 'like', null)->get())->toThrow(InvalidArgumentException::class, 'cannot be compared with null')
         ->and(fn () => $class::orderByTranslation('title', 'sideways')->get())->toThrow(InvalidArgumentException::class, 'Order direction');

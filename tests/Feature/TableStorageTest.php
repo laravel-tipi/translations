@@ -13,16 +13,16 @@ it('stores one row per locale', function (): void {
         'ka' => ['title' => 'საფერავი'],
     ]);
 
-    expect(TableArticleTranslation::query()->orderBy('locale_code')->get(['table_article_id', 'locale_code', 'title', 'body'])->toArray())->toBe([
-        ['table_article_id' => $article->id, 'locale_code' => 'en', 'title' => 'Saperavi', 'body' => 'Red'],
-        ['table_article_id' => $article->id, 'locale_code' => 'ka', 'title' => 'საფერავი', 'body' => null],
+    expect(TableArticleTranslation::query()->orderBy('coordinate')->get(['table_article_id', 'coordinate', 'title', 'body'])->toArray())->toBe([
+        ['table_article_id' => $article->id, 'coordinate' => 'locale:en', 'title' => 'Saperavi', 'body' => 'Red'],
+        ['table_article_id' => $article->id, 'coordinate' => 'locale:ka', 'title' => 'საფერავი', 'body' => null],
     ]);
 });
 
-it('uses the translations relation defined on the model', function (): void {
+it('uses the value relation defined on the model', function (): void {
     $article = article(StatefulTableArticle::class, ['en' => ['title' => 'Saperavi']]);
 
-    expect($article->translations()->getRelated())->toBeInstanceOf(TableArticleTranslation::class)
+    expect($article->dimensionalValues()->getRelated())->toBeInstanceOf(TableArticleTranslation::class)
         ->and(TableArticleTranslation::query()->value('table_article_id'))->toBe($article->id);
 });
 
@@ -39,18 +39,18 @@ it('applies the translation model casts', function (): void {
 });
 
 it('keeps the loaded relation in sync with saved changes', function (): void {
-    $article = TableArticle::with('translations')->find(article(TableArticle::class, ['en' => ['title' => 'Saperavi']])->id);
+    $article = TableArticle::with('dimensionalValues')->find(article(TableArticle::class, ['en' => ['title' => 'Saperavi']])->id);
 
     $article->setTranslation('title', 'ka', 'საფერავი')->setTranslation('title', 'en', 'Saperavi 2020')->save();
 
-    expect($article->translations->pluck('title', 'locale_code')->all())->toBe(['en' => 'Saperavi 2020', 'ka' => 'საფერავი']);
+    expect($article->dimensionalValues->pluck('title', 'coordinate')->all())->toBe(['locale:en' => 'Saperavi 2020', 'locale:ka' => 'საფერავი']);
 });
 
 it('writes changes when the relation was unloaded', function (): void {
     $article = reload(article(TableArticle::class, ['en' => ['title' => 'Saperavi'], 'ka' => ['title' => 'საფერავი']]));
 
     $article->setTranslation('title', 'ka', 'ახალი')->setTranslation('title', 'de', 'Saperawi');
-    $article->unsetRelation('translations');
+    $article->unsetRelation('dimensionalValues');
     $article->save();
 
     expect(reload($article)->getAllTranslations())->toBe([

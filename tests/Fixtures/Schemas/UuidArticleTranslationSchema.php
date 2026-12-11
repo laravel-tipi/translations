@@ -14,7 +14,7 @@ use Tipi\DbSchema\Schema;
 
 #[Table('uuid_article_translations')]
 #[Timestamps]
-#[Unique(columns: ['uuid_article_id', 'locale_code'])]
+#[Unique(columns: ['uuid_article_id', 'coordinate'])]
 final class UuidArticleTranslationSchema extends Schema
 {
     #[Id]
@@ -25,8 +25,8 @@ final class UuidArticleTranslationSchema extends Schema
     #[ForeignKey(on: UuidArticleSchema::class, onDelete: 'cascade')]
     public string $uuid_article_id;
 
-    #[Column(length: 12)]
-    public string $locale_code;
+    #[Column(length: 255)]
+    public string $coordinate;
 
     #[Column(length: 255)]
     public ?string $title;

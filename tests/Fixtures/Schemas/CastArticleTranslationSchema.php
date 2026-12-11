@@ -19,7 +19,7 @@ use Tipi\DbSchema\Schema;
  */
 #[Table('cast_article_translations')]
 #[Timestamps]
-#[Unique(columns: ['cast_article_id', 'locale_code'])]
+#[Unique(columns: ['cast_article_id', 'coordinate'])]
 final class CastArticleTranslationSchema extends Schema
 {
     #[Id]
@@ -29,8 +29,8 @@ final class CastArticleTranslationSchema extends Schema
     #[ForeignKey(on: CastArticleSchema::class, onDelete: 'cascade')]
     public int $cast_article_id;
 
-    #[Column(length: 12)]
-    public string $locale_code;
+    #[Column(length: 255)]
+    public string $coordinate;
 
     #[Column(type: 'json')]
     public ?array $content;

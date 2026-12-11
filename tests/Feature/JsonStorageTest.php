@@ -5,7 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Eloquent\MissingAttributeException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
-use Tipi\Translations\Exceptions\MalformedTranslationsException;
+use Tipi\ContentDimensions\Exceptions\MalformedDimensionalValuesException;
 use Tipi\Translations\Tests\Fixtures\Models\JsonArticle;
 
 afterEach(fn () => Model::preventAccessingMissingAttributes(false));
@@ -17,15 +17,15 @@ function storedJson(Model $article, string $column): mixed
     return $raw === null ? null : json_decode($raw, true);
 }
 
-it('stores one JSON object per attribute, keyed by locale in display order', function (): void {
+it('stores one JSON object per attribute, keyed by coordinate in key order', function (): void {
     $article = article(JsonArticle::class, [
         'ka' => ['title' => 'საფერავი'],
         'en' => ['title' => 'Saperavi'],
     ]);
 
-    expect(storedJson($article, 'title'))->toBe(['en' => 'Saperavi', 'ka' => 'საფერავი'])
+    expect(storedJson($article, 'title'))->toBe(['locale:en' => 'Saperavi', 'locale:ka' => 'საფერავი'])
         ->and(storedJson($article, 'body'))->toBeNull()
-        ->and($article->getAttributes()['title'])->toBe('{"en":"Saperavi","ka":"საფერავი"}');
+        ->and($article->getAttributes()['title'])->toBe('{"locale:en":"Saperavi","locale:ka":"საფერავი"}');
 });
 
 it('removes keys instead of storing null, and stores NULL when nothing is left', function (): void {
@@ -44,7 +44,7 @@ it('accumulates translations on an unsaved model and inserts them once', functio
 
     expect(JsonArticle::query()->count())->toBe(0)
         ->and(countQueries(fn () => $article->save()))->toBe(1)
-        ->and(storedJson($article, 'title'))->toBe(['en' => 'Saperavi', 'ka' => 'საფერავი']);
+        ->and(storedJson($article, 'title'))->toBe(['locale:en' => 'Saperavi', 'locale:ka' => 'საფერავი']);
 });
 
 it('rejects columns that are not JSON objects', function (string $raw): void {
@@ -56,7 +56,7 @@ it('rejects columns that are not JSON objects', function (string $raw): void {
 })->with([
     'a plain string' => '"Saperavi"',
     'a list' => '["Saperavi"]',
-])->throws(MalformedTranslationsException::class, 'must contain a JSON object keyed by locale code');
+])->throws(MalformedDimensionalValuesException::class, 'expected JSON keyed by coordinate');
 
 it('accepts an empty JSON array as no translations', function (): void {
     $article = article(JsonArticle::class, ['en' => ['title' => 'Saperavi']]);
