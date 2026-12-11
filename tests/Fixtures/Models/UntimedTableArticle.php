@@ -13,7 +13,7 @@ class UntimedTableArticle extends TableArticle
 {
     public $timestamps = false;
 
-    public function translations(): HasMany
+    public function dimensionalValues(): HasMany
     {
         return $this->hasMany(TableArticleTranslation::class, 'table_article_id');
     }

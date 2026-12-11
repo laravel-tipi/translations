@@ -1,6 +1,6 @@
 {
     "name": "laravel-tipi/translations",
-    "description": "Translatable Eloquent attributes for Laravel, stored in JSON columns, dedicated translation tables or one shared polymorphic table, with context-aware fallback.",
+    "description": "Translatable Eloquent attributes for Laravel, built on laravel-tipi/content-dimensions: stored in JSON columns, dedicated translation tables or one shared polymorphic table, with context-aware fallback.",
     "keywords": [
         "laravel",
         "localization",
@@ -22,6 +22,7 @@
         "illuminate/contracts": "^13.0",
         "illuminate/database": "^13.0",
         "illuminate/support": "^13.0",
+        "laravel-tipi/content-dimensions": "^0.2",
         "laravel-tipi/db-schema": "^0.2.0",
         "laravel-tipi/localization": "^0.3.0",
         "laravel-tipi/support": "^1.0.12",

@@ -20,7 +20,7 @@ class CustomSaveTableArticle extends Model implements TranslatableModel
 
     protected $table = 'table_articles';
 
-    public function translations(): HasMany
+    public function dimensionalValues(): HasMany
     {
         return $this->hasMany(TableArticleTranslation::class, 'table_article_id');
     }

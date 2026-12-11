@@ -12,7 +12,7 @@ use Tipi\Translations\Schemas;
 
 /**
  * The type of the translatable_id column of the package's polymorphic
- * tables (shared translations and translation states), set by
+ * table (translation states), set by
  * [tipi.translations.polymorphic.key_type].
  *
  * - int, uuid, ulid: the column has the keys' native type. Every model
@@ -35,21 +35,6 @@ enum MorphKeyType: string
      * The longest key the string column holds.
      */
     public const int STRING_LENGTH = 64;
-
-    /**
-     * The package's schema of the shared translations table for this key type.
-     *
-     * @return class-string<Schemas\TranslationColumns>
-     */
-    public function translationSchema(): string
-    {
-        return match ($this) {
-            self::Int => Schemas\IntegerKeyTranslationSchema::class,
-            self::Uuid => Schemas\UuidKeyTranslationSchema::class,
-            self::Ulid => Schemas\UlidKeyTranslationSchema::class,
-            self::String => Schemas\StringKeyTranslationSchema::class,
-        };
-    }
 
     /**
      * The package's schema of the translation states table for this key type.

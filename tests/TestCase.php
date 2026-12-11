@@ -12,6 +12,12 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use Orchestra\Testbench\TestCase as Orchestra;
 use RuntimeException;
+use Tipi\ContentDimensions\Config\ContentDimensionsConfig;
+use Tipi\ContentDimensions\Config\PolymorphicConfig as ContentDimensionsPolymorphicConfig;
+use Tipi\ContentDimensions\Config\SharedTableConfig;
+use Tipi\ContentDimensions\Config\VariantsConfig;
+use Tipi\ContentDimensions\ContentDimensionsServiceProvider;
+use Tipi\ContentDimensions\DimensionRegistry;
 use Tipi\DbSchema\Config\DefaultsConfig;
 use Tipi\DbSchema\Config\PathsConfig;
 use Tipi\DbSchema\Config\SchemaConfig;
@@ -32,7 +38,6 @@ use Tipi\Localization\LocaleRegistry;
 use Tipi\Localization\Localization;
 use Tipi\Localization\LocalizationServiceProvider;
 use Tipi\Translations\Config\PolymorphicConfig;
-use Tipi\Translations\Config\SharedTableConfig;
 use Tipi\Translations\Config\StatesConfig;
 use Tipi\Translations\Config\TranslationsConfig;
 use Tipi\Translations\Contracts\FallbackPolicy;
@@ -59,7 +64,7 @@ abstract class TestCase extends Orchestra
 
     protected function getPackageProviders($app): array
     {
-        return [DbSchemaServiceProvider::class, LocalizationServiceProvider::class, TranslationsServiceProvider::class];
+        return [DbSchemaServiceProvider::class, LocalizationServiceProvider::class, ContentDimensionsServiceProvider::class, TranslationsServiceProvider::class];
     }
 
     protected function defineEnvironment($app): void
@@ -148,7 +153,7 @@ abstract class TestCase extends Orchestra
      * Generate migrations with schema:generate, as an application does,
      * into a new directory (once per process, engine and arguments).
      *
-     * @param  array<string, mixed>  $translations  Options below tipi.translations, by dotted key.
+     * @param  array<string, mixed>  $translations  Options below tipi.translations, by dotted key (see configureTranslations()).
      * @param  bool  $fixtures  Include the fixture tables and Localization's tables.
      * @param  string|null  $connection  The default connection to generate for (migrations are
      *                                   pinned to the connection they were generated for).
@@ -165,6 +170,7 @@ abstract class TestCase extends Orchestra
         $directory = self::temporaryDirectory();
         $saved = [
             'tipi.translations' => config('tipi.translations'),
+            'tipi.content-dimensions' => config('tipi.content-dimensions'),
             'tipi.localization' => config('tipi.localization'),
             'tipi.db-schema' => config('tipi.db-schema'),
             'database.default' => config('database.default'),
@@ -175,9 +181,7 @@ abstract class TestCase extends Orchestra
         // Both package tables, unless the options say otherwise.
         $translations = ['shared.register_schema' => true, 'states.register_schema' => true, ...$translations];
 
-        foreach ($translations as $option => $value) {
-            config()->set("tipi.translations.{$option}", $value);
-        }
+        self::setTranslationsOptions($translations);
 
         config()->set('tipi.localization.database.register_schemas', $fixtures);
         config()->set('tipi.localization.locales.driver', 'database');
@@ -211,7 +215,7 @@ abstract class TestCase extends Orchestra
      */
     public function recreatePackageTables(array $translations): void
     {
-        Schema::dropIfExists('translations');
+        Schema::dropIfExists('dimensional_values');
         Schema::dropIfExists('translation_states');
 
         $this->migrate($this->generateMigrations($translations, fixtures: false));
@@ -262,17 +266,38 @@ abstract class TestCase extends Orchestra
 
     /**
      * Change the configuration (dotted keys below tipi.translations) and
-     * rebuild every service that caches it.
+     * rebuild every service that caches it. Shared storage is
+     * content-dimensions': "shared.*" options go to
+     * tipi.content-dimensions.shared, and "polymorphic.key_type" is set for
+     * both packages (shared values and translation states).
      *
      * @param  array<string, mixed>  $config
      */
     public function configureTranslations(array $config): void
     {
-        foreach ($config as $key => $value) {
-            config()->set("tipi.translations.{$key}", $value);
-        }
+        self::setTranslationsOptions($config);
 
         $this->forgetConfiguration();
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    private static function setTranslationsOptions(array $options): void
+    {
+        foreach ($options as $key => $value) {
+            if (str_starts_with($key, 'shared.')) {
+                config()->set("tipi.content-dimensions.{$key}", $value);
+
+                continue;
+            }
+
+            if ($key === 'polymorphic.key_type') {
+                config()->set("tipi.content-dimensions.{$key}", $value);
+            }
+
+            config()->set("tipi.translations.{$key}", $value);
+        }
     }
 
     /**
@@ -317,7 +342,9 @@ abstract class TestCase extends Orchestra
     private function forgetConfiguration(): void
     {
         foreach ([
-            TranslationsConfig::class, SharedTableConfig::class, StatesConfig::class, PolymorphicConfig::class,
+            TranslationsConfig::class, StatesConfig::class, PolymorphicConfig::class,
+            ContentDimensionsConfig::class, SharedTableConfig::class, ContentDimensionsPolymorphicConfig::class, VariantsConfig::class,
+            DimensionRegistry::class,
             FallbackPolicy::class, TranslationLocales::class,
             LocalizationConfig::class, LocalesConfig::class, ContextsConfig::class, RoutingConfig::class,
             SwitchRouteConfig::class, PreferenceConfig::class, DatabaseConfig::class,

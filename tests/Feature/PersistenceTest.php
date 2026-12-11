@@ -6,7 +6,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
-use Tipi\Translations\Models\Translation;
+use Tipi\ContentDimensions\Models\DimensionalValue;
 use Tipi\Translations\Models\TranslationState;
 use Tipi\Translations\Tests\Fixtures\Models\JsonArticle;
 use Tipi\Translations\Tests\Fixtures\Models\SharedArticle;
@@ -17,7 +17,7 @@ use Tipi\Translations\Tests\Fixtures\Models\UuidArticle;
 use Tipi\Translations\Tests\Fixtures\Models\UuidArticleTranslation;
 
 afterEach(function (): void {
-    foreach ([JsonArticle::class, TableArticle::class, TableArticleTranslation::class, SharedArticle::class, Translation::class, TranslationState::class] as $model) {
+    foreach ([JsonArticle::class, TableArticle::class, TableArticleTranslation::class, SharedArticle::class, DimensionalValue::class, TranslationState::class] as $model) {
         $model::flushEventListeners();
     }
 });
@@ -206,7 +206,7 @@ it('updates a translation row another process created meanwhile', function (): v
 
     $stale->setTranslation('title', 'ka', 'second')->save();
 
-    expect(TableArticleTranslation::query()->where('locale_code', 'ka')->count())->toBe(1)
+    expect(TableArticleTranslation::query()->where('coordinate', 'locale:ka')->count())->toBe(1)
         ->and(reload($article)->getTranslations('ka'))->toBe(['title' => 'second', 'body' => 'body']);
 });
 

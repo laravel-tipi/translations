@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tipi\Translations\Contracts;
 
 use Closure;
+use Tipi\ContentDimensions\Contracts\DimensionalModel;
 use Tipi\Localization\Exceptions\LocaleNotFoundException;
 use Tipi\Support\Locale;
 use Tipi\Translations\Exceptions\AttributeNotTranslatableException;
@@ -14,6 +15,15 @@ use Tipi\Translations\ResolvedTranslation;
 /**
  * An Eloquent model with translatable attributes. Implemented by
  * HasJsonTranslations, HasTableTranslations and HasSharedTableTranslations.
+ *
+ * Translatable attributes are the attributes that vary by the locale
+ * dimension of laravel-tipi/content-dimensions, so the model is a
+ * DimensionalModel too, and its methods are available.
+ *
+ * Translation methods address the locale; every other dimension an
+ * attribute varies by (a market, say) comes from the current context, like
+ * $model->at(locale: 'ka'). For attributes that vary by the locale alone,
+ * the locale is all there is.
  *
  * Reading:
  * - $model->name resolves the current locale with fallback;
@@ -32,7 +42,7 @@ use Tipi\Translations\ResolvedTranslation;
  * LocaleNotFoundException for a locale that does not exist, and
  * AttributeNotTranslatableException for an unknown attribute.
  */
-interface TranslatableModel
+interface TranslatableModel extends DimensionalModel
 {
     /**
      * @return list<string>
@@ -78,7 +88,8 @@ interface TranslatableModel
 
     /**
      * Every stored value: locale => attribute => value, locales in display
-     * order. Includes unsaved changes.
+     * order. Includes unsaved changes. Values of attributes that vary by
+     * other dimensions too are those at the current context.
      *
      * @return array<string, array<string, mixed>>
      */
@@ -110,6 +121,15 @@ interface TranslatableModel
      * @param  array<string, array<string, mixed>>  $translations
      */
     public function fillTranslations(array $translations): static;
+
+    /**
+     * Copy the values of one locale to another (start Austrian German from
+     * German), for the next save. Values already in the target locale are
+     * kept unless $overwrite.
+     *
+     * @param  list<string>|null  $attributes  Null for every translatable attribute.
+     */
+    public function copyTranslations(string|Locale $from, string|Locale $to, ?array $attributes = null, bool $overwrite = false): static;
 
     public function forgetTranslation(string $attribute, string|Locale $locale): static;
 

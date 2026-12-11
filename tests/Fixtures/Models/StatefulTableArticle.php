@@ -10,14 +10,14 @@ use Tipi\Translations\Concerns\HasTranslationStates;
 
 /**
  * Inherits #[Translatable] from TableArticle and defines its own
- * translations() relation.
+ * dimensionalValues() relation.
  */
 class StatefulTableArticle extends TableArticle
 {
     use HasTranslationStates;
     use SoftDeletes;
 
-    public function translations(): HasMany
+    public function dimensionalValues(): HasMany
     {
         return $this->hasMany(TableArticleTranslation::class, 'table_article_id');
     }

@@ -16,10 +16,9 @@ final readonly class TranslationsConfig
 {
     use ValidatesConfiguration;
 
-    private const array KEYS = ['shared', 'states', 'polymorphic'];
+    private const array KEYS = ['states', 'polymorphic'];
 
     private function __construct(
-        public SharedTableConfig $shared,
         public StatesConfig $states,
         public PolymorphicConfig $polymorphic,
     ) {}
@@ -31,10 +30,14 @@ final readonly class TranslationsConfig
      */
     public static function fromArray(array $config): self
     {
+        // Shared storage is content-dimensions' since 0.5.
+        if (array_key_exists('shared', $config)) {
+            throw InvalidTranslationsConfigurationException::moved('shared', 'tipi.content-dimensions.shared');
+        }
+
         self::assertKnownKeys($config, '', self::KEYS);
 
         return new self(
-            shared: SharedTableConfig::fromArray(self::arrayValue($config['shared'] ?? null, 'shared')),
             states: StatesConfig::fromArray(self::arrayValue($config['states'] ?? null, 'states')),
             polymorphic: PolymorphicConfig::fromArray(self::arrayValue($config['polymorphic'] ?? null, 'polymorphic')),
         );

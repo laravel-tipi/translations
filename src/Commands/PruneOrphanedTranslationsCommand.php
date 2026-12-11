@@ -12,11 +12,11 @@ use Tipi\Translations\Config\TranslationsConfig;
 use Tipi\Translations\Support\MorphKeyType;
 
 /**
- * Deletes shared translations and translation states whose model no
- * longer exists. Models delete their rows themselves; rows are left
- * behind only when models are deleted without Eloquent (query builder
- * deletes, raw SQL, cascades from other tables). Run it after such
- * deletes, or on a schedule.
+ * Deletes translation states whose model no longer exists. Models delete
+ * their states themselves; states are left behind only when models are
+ * deleted without Eloquent (query builder deletes, raw SQL, cascades from
+ * other tables). Run it after such deletes, or on a schedule, with
+ * content-dimensions:prune-orphans for shared storage's values.
  *
  * The command (translations:prune-orphans) is the public API, not the class.
  *
@@ -27,23 +27,21 @@ final class PruneOrphanedTranslationsCommand extends Command
     protected $signature = 'translations:prune-orphans
         {--pretend : Count the orphaned rows without deleting them}';
 
-    protected $description = 'Delete shared translations and translation states whose model no longer exists';
+    protected $description = 'Delete translation states whose model no longer exists';
 
     public function handle(TranslationsConfig $config): int
     {
         $keyType = $config->polymorphic->resolvedKeyType();
 
-        foreach ([$config->shared->model, $config->states->model] as $class) {
-            /** @var Model $rows */
-            $rows = new $class;
+        /** @var Model $rows */
+        $rows = new ($config->states->model);
 
-            if (! $rows->getConnection()->getSchemaBuilder()->hasTable($rows->getTable())) {
-                continue;
-            }
+        if (! $rows->getConnection()->getSchemaBuilder()->hasTable($rows->getTable())) {
+            return self::SUCCESS;
+        }
 
-            foreach ($rows->newQuery()->toBase()->distinct()->orderBy('translatable_type')->pluck('translatable_type') as $type) {
-                $this->prune($rows, (string) $type, $keyType);
-            }
+        foreach ($rows->newQuery()->toBase()->distinct()->orderBy('translatable_type')->pluck('translatable_type') as $type) {
+            $this->prune($rows, (string) $type, $keyType);
         }
 
         return self::SUCCESS;

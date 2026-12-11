@@ -22,6 +22,11 @@ final class InvalidTranslationsConfigurationException extends InvalidArgumentExc
         return new self('Invalid configuration ['.self::key($key)."]: expected {$expectation}, ".get_debug_type($value).' given.');
     }
 
+    public static function moved(string $key, string $to): self
+    {
+        return new self('Configuration ['.self::key($key)."] was removed: configure [{$to}] instead.");
+    }
+
     /**
      * @param  list<string>  $allowed
      */

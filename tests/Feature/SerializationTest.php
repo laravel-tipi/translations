@@ -55,14 +55,14 @@ it('serializes table storage like JSON storage', function (): void {
     $keys = fn (array $array): array => collect($array)->keys()->diff(['deleted_at', 'parent_id'])->sort()->values()->all();
 
     expect($keys($table->toArray()))->toBe($keys($json->toArray()))
-        ->and(TableArticle::with('translations')->find($table->id)->toArray())->not->toHaveKey('translations');
+        ->and(TableArticle::with('dimensionalValues')->find($table->id)->toArray())->not->toHaveKey('dimensional_values');
 });
 
 it('includes translation rows when made visible', function (): void {
     $article = article(TableArticle::class, ['en' => ['title' => 'Saperavi']]);
 
-    expect(TableArticle::with('translations')->find($article->id)->makeVisible('translations')->toArray()['translations'][0])
-        ->toMatchArray(['locale_code' => 'en', 'title' => 'Saperavi']);
+    expect(TableArticle::with('dimensionalValues')->find($article->id)->makeVisible('dimensionalValues')->toArray()['dimensional_values'][0])
+        ->toMatchArray(['coordinate' => 'locale:en', 'title' => 'Saperavi']);
 });
 
 it('serializes every translation for APIs that need them', function (string $class): void {

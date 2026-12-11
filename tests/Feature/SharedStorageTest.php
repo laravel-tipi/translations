@@ -11,11 +11,13 @@ use Illuminate\Database\Schema\Builder as SchemaBuilder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Tipi\ContentDimensions\Exceptions\InvalidContentDimensionsConfigurationException;
+use Tipi\ContentDimensions\Exceptions\InvalidDimensionalModelException;
+use Tipi\ContentDimensions\Exceptions\MalformedDimensionalValuesException;
+use Tipi\ContentDimensions\Models\DimensionalValue;
 use Tipi\Translations\Config\PolymorphicConfig;
 use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
 use Tipi\Translations\Exceptions\InvalidTranslationsConfigurationException;
-use Tipi\Translations\Exceptions\MalformedTranslationsException;
-use Tipi\Translations\Models\Translation;
 use Tipi\Translations\Models\TranslationState;
 use Tipi\Translations\Support\MorphKeyType;
 use Tipi\Translations\Tests\Fixtures\Models\ElsewhereTranslation;
@@ -34,8 +36,8 @@ afterEach(function (): void {
 });
 
 /**
- * Replace the shared translations and states tables by the ones DB Schema
- * generates for a key type, and use them.
+ * Replace the shared values (content-dimensions) and states tables by the
+ * ones DB Schema generates for a key type, and use them.
  */
 function usePolymorphicTables(string $keyType): void
 {
@@ -48,9 +50,9 @@ function usePolymorphicTables(string $keyType): void
  */
 function sharedRows(): array
 {
-    return DB::table('translations')
-        ->orderBy('translatable_type')->orderBy('translatable_id')->orderBy('locale_code')->orderBy('attribute')
-        ->get(['translatable_type', 'translatable_id', 'locale_code', 'attribute', 'value'])
+    return DB::table('dimensional_values')
+        ->orderBy('owner_type')->orderBy('owner_id')->orderBy('coordinate')->orderBy('attribute')
+        ->get(['owner_type', 'owner_id', 'coordinate', 'attribute', 'value'])
         ->map(fn (object $row): array => [...(array) $row, 'value' => json_decode($row->value, true)])
         ->all();
 }
@@ -63,12 +65,12 @@ describe('storage', function (): void {
         ]);
 
         expect(sharedRows())->toBe([
-            ['translatable_type' => SharedArticle::class, 'translatable_id' => $article->id, 'locale_code' => 'en', 'attribute' => 'body', 'value' => 'Dark red'],
-            ['translatable_type' => SharedArticle::class, 'translatable_id' => $article->id, 'locale_code' => 'en', 'attribute' => 'title', 'value' => 'Saperavi'],
-            ['translatable_type' => SharedArticle::class, 'translatable_id' => $article->id, 'locale_code' => 'ka', 'attribute' => 'title', 'value' => 'საფერავი'],
+            ['owner_type' => SharedArticle::class, 'owner_id' => $article->id, 'coordinate' => 'locale:en', 'attribute' => 'body', 'value' => 'Dark red'],
+            ['owner_type' => SharedArticle::class, 'owner_id' => $article->id, 'coordinate' => 'locale:en', 'attribute' => 'title', 'value' => 'Saperavi'],
+            ['owner_type' => SharedArticle::class, 'owner_id' => $article->id, 'coordinate' => 'locale:ka', 'attribute' => 'title', 'value' => 'საფერავი'],
         ])
             // Stored like JSON storage stores it: Unicode unescaped.
-            ->and(DB::table('translations')->where('locale_code', 'ka')->value('value'))->toContain('საფერავი');
+            ->and(DB::table('dimensional_values')->where('coordinate', 'locale:ka')->value('value'))->toContain('საფერავი');
     });
 
     it('keeps the JSON type of values, like JSON storage', function (mixed $value): void {
@@ -96,23 +98,23 @@ describe('storage', function (): void {
 
         $article->forgetTranslation('body', 'en')->forgetTranslations('ka')->save();
 
-        expect(array_column(sharedRows(), 'attribute', 'locale_code'))->toBe(['en' => 'title'])
+        expect(array_column(sharedRows(), 'attribute', 'coordinate'))->toBe(['locale:en' => 'title'])
             ->and($article->getAllTranslations())->toBe(['en' => ['title' => 'Saperavi']]);
     });
 
     it('keeps rows of attributes no longer declared, without reading them', function (): void {
         $article = article(SharedArticle::class, ['en' => ['title' => 'Saperavi']]);
 
-        DB::table('translations')->insert(['translatable_type' => SharedArticle::class, 'translatable_id' => $article->id, 'locale_code' => 'en', 'attribute' => 'subtitle', 'value' => '"Old"']);
+        DB::table('dimensional_values')->insert(['owner_type' => SharedArticle::class, 'owner_id' => $article->id, 'coordinate' => 'locale:en', 'attribute' => 'subtitle', 'value' => '"Old"']);
 
         expect(reload($article)->getAllTranslations())->toBe(['en' => ['title' => 'Saperavi']])
-            ->and(DB::table('translations')->count())->toBe(2);
+            ->and(DB::table('dimensional_values')->count())->toBe(2);
     });
 
     it('treats a stored JSON null as missing in reads and queries', function (): void {
         $article = article(SharedArticle::class, ['en' => ['title' => 'Saperavi']]);
 
-        DB::table('translations')->insert(['translatable_type' => SharedArticle::class, 'translatable_id' => $article->id, 'locale_code' => 'ka', 'attribute' => 'title', 'value' => 'null']);
+        DB::table('dimensional_values')->insert(['owner_type' => SharedArticle::class, 'owner_id' => $article->id, 'coordinate' => 'locale:ka', 'attribute' => 'title', 'value' => 'null']);
 
         useLocale('ka');
 
@@ -124,7 +126,7 @@ describe('storage', function (): void {
 
     it('never reads malformed stored JSON as a value', function (): void {
         $article = article(SharedArticle::class, ['en' => ['title' => 'Saperavi']]);
-        $corrupt = fn () => DB::table('translations')->update(['value' => '{not json']);
+        $corrupt = fn () => DB::table('dimensional_values')->update(['value' => '{not json']);
 
         if (TestCase::databaseDriver() !== 'sqlite') {
             // MySQL, MariaDB and PostgreSQL validate the JSON column.
@@ -136,7 +138,7 @@ describe('storage', function (): void {
 
         $corrupt();
 
-        expect(fn () => reload($article)->getTranslation('title', 'en'))->toThrow(MalformedTranslationsException::class);
+        expect(fn () => reload($article)->getTranslation('title', 'en'))->toThrow(MalformedDimensionalValuesException::class);
     });
 
     it('uses the table of the configured model', function (): void {
@@ -147,7 +149,7 @@ describe('storage', function (): void {
         $article = article(SharedArticle::class, ['en' => ['title' => 'Saperavi']]);
 
         expect(DB::table('wine_translations')->count())->toBe(1)
-            ->and(Schema::hasTable('translations'))->toBeFalse()
+            ->and(Schema::hasTable('dimensional_values'))->toBeFalse()
             ->and(SharedArticle::whereTranslation('title', '=', 'Saperavi', 'en')->pluck('id')->all())->toBe([$article->id])
             ->and(SharedArticle::withTranslations()->get()->first()->getTranslation('title', 'en'))->toBe('Saperavi');
     });
@@ -155,8 +157,8 @@ describe('storage', function (): void {
     it('rejects a translation model that does not extend the package model', function (): void {
         test()->configureTranslations(['shared.model' => TranslationState::class]);
 
-        (new SharedArticle)->translations();
-    })->throws(InvalidTranslationsConfigurationException::class, 'Invalid configuration [tipi.translations.shared.model]: expected a class extending ['.Translation::class.'], string given.');
+        (new SharedArticle)->dimensionalValues();
+    })->throws(InvalidContentDimensionsConfigurationException::class, 'Invalid configuration [tipi.content-dimensions.shared.model]: expected a class extending ['.DimensionalValue::class.'], string given.');
 });
 
 describe('polymorphism', function (): void {
@@ -178,10 +180,10 @@ describe('polymorphism', function (): void {
 
         $article = article(SharedArticle::class, ['en' => ['title' => 'Saperavi']]);
 
-        expect(DB::table('translations')->value('translatable_type'))->toBe('shared-article')
+        expect(DB::table('dimensional_values')->value('owner_type'))->toBe('shared-article')
             ->and(reload($article)->getTranslation('title', 'en'))->toBe('Saperavi')
             ->and(SharedArticle::whereTranslation('title', '=', 'Saperavi', 'en')->count())->toBe(1)
-            ->and(Translation::query()->first()->translatable->is($article))->toBeTrue();
+            ->and(DimensionalValue::query()->first()->owner->is($article))->toBeTrue();
     });
 
     it('rejects unmapped models when the morph map is enforced', function (): void {
@@ -195,9 +197,9 @@ describe('polymorphism', function (): void {
         article(SharedArticle::class, ['en' => ['title' => 'Mtsvane']], ['slug' => 'one']);
         article(SharedArticle::class, [], ['slug' => 'none']);
 
-        expect(SharedArticle::has('translations')->orderBy('slug')->pluck('slug')->all())->toBe(['one', 'two'])
-            ->and(SharedArticle::whereHas('translations', fn ($query) => $query->where('locale_code', 'ka'))->pluck('slug')->all())->toBe(['two'])
-            ->and(SharedArticle::withCount('translations')->orderBy('slug')->pluck('translations_count', 'slug')->all())->toEqual(['none' => 0, 'one' => 1, 'two' => 2]);
+        expect(SharedArticle::has('dimensionalValues')->orderBy('slug')->pluck('slug')->all())->toBe(['one', 'two'])
+            ->and(SharedArticle::whereHas('dimensionalValues', fn ($query) => $query->where('coordinate', 'locale:ka'))->pluck('slug')->all())->toBe(['two'])
+            ->and(SharedArticle::withCount('dimensionalValues')->orderBy('slug')->pluck('dimensional_values_count', 'slug')->all())->toEqual(['none' => 0, 'one' => 1, 'two' => 2]);
     });
 });
 
@@ -236,7 +238,7 @@ describe('key types', function (): void {
         $article->markTranslationOutdated('ka');
         method_exists($article, 'forceDelete') ? $article->forceDelete() : $article->delete();
 
-        expect(DB::table('translations')->pluck('translatable_id')->map(strval(...))->unique()->values()->all())->toBe([(string) $other->getKey()])
+        expect(DB::table('dimensional_values')->pluck('owner_id')->map(strval(...))->unique()->values()->all())->toBe([(string) $other->getKey()])
             ->and(DB::table('translation_states')->pluck('translatable_id')->map(strval(...))->unique()->values()->all())->toBe([(string) $other->getKey()]);
     })->with([
         'integer' => ['int', StatefulSharedArticle::class],
@@ -252,30 +254,30 @@ describe('key types', function (): void {
         $ulid = article(UlidSharedArticle::class, ['en' => ['title' => 'ULID']]);
         $others = [article(SharedArticle::class, ['ka' => ['title' => 'სხვა']]), article(UuidSharedArticle::class), article(UlidSharedArticle::class)];
 
-        expect(DB::table('translations')->pluck('translatable_id')->sort()->values()->all())
+        expect(DB::table('dimensional_values')->pluck('owner_id')->sort()->values()->all())
             ->toBe(collect([(string) $int->id, $uuid->id, $ulid->id, (string) $others[0]->id])->sort()->values()->all());
 
         foreach ([$int, $uuid, $ulid] as $model) {
             $class = $model::class;
 
             expect(reload($model)->getTranslation('title', 'en'))->toBe($model->getTranslation('title', 'en'))
-                ->and($class::with('translations')->get()->keyBy->getKey()->map->getTranslation('title', 'en')->filter()->all())->toBe([$model->getKey() => $model->getTranslation('title', 'en')])
-                ->and($class::has('translations')->pluck('id')->all())->toContain($model->getKey())
-                ->and($class::withCount('translations')->get()->pluck('translations_count', 'id')->get($model->getKey()))->toEqual(1)
+                ->and($class::with('dimensionalValues')->get()->keyBy->getKey()->map->getTranslation('title', 'en')->filter()->all())->toBe([$model->getKey() => $model->getTranslation('title', 'en')])
+                ->and($class::has('dimensionalValues')->pluck('id')->all())->toContain($model->getKey())
+                ->and($class::withCount('dimensionalValues')->get()->pluck('dimensional_values_count', 'id')->get($model->getKey()))->toEqual(1)
                 ->and($class::whereTranslation('title', 'like', '%'.substr($model->getTranslation('title', 'en'), 1).'%', 'en')->pluck('id')->all())->toBe([$model->getKey()])
                 ->and($class::pluckTranslation('title', locale: 'en')->filter()->all())->toBe([$model->getKey() => $model->getTranslation('title', 'en')]);
         }
 
         $uuid->delete();
 
-        expect(DB::table('translations')->count())->toBe(3);
+        expect(DB::table('dimensional_values')->count())->toBe(3);
     });
 
     it('rejects models whose key type does not fit the column', function (string $keyType, string $class): void {
         usePolymorphicTables($keyType);
 
-        (new $class)->translations();
-    })->throws(InvalidTranslatableModelException::class, 'translatable_id column')->with([
+        (new $class)->dimensionalValues();
+    })->throws(InvalidDimensionalModelException::class, 'owner_id column')->with([
         'UUID model, integer column' => ['int', UuidSharedArticle::class],
         'integer model, UUID column' => ['uuid', SharedArticle::class],
         'integer model, ULID column' => ['ulid', SharedArticle::class],
@@ -286,9 +288,9 @@ describe('key types', function (): void {
 
         $article = (new $class)->forceFill(['id' => $key]);
 
-        expect(fn () => $article->setTranslation('title', 'en', 'Saperavi'))->toThrow(InvalidTranslatableModelException::class, "the key [{$key}] does not fit")
-            ->and(fn () => $article->getTranslation('title', 'en'))->toThrow(InvalidTranslatableModelException::class)
-            ->and(DB::table('translations')->count())->toBe(0);
+        expect(fn () => $article->setTranslation('title', 'en', 'Saperavi'))->toThrow(InvalidDimensionalModelException::class, "the key [{$key}] does not fit")
+            ->and(fn () => $article->getTranslation('title', 'en'))->toThrow(InvalidDimensionalModelException::class)
+            ->and(DB::table('dimensional_values')->count())->toBe(0);
     })->with([
         'a ULID in a UUID column' => ['uuid', UlidSharedArticle::class, (string) Str::ulid()],
         'a UUID in a ULID column' => ['ulid', UuidSharedArticle::class, (string) Str::uuid()],
@@ -316,18 +318,18 @@ describe('connections', function (): void {
         $article = (new SharedArticle)->setConnection('elsewhere')->setTranslation('title', 'en', 'Saperavi');
         $article->save();
 
-        expect($article->translations()->getRelated()->getConnectionName())->toBe('elsewhere')
+        expect($article->dimensionalValues()->getRelated()->getConnectionName())->toBe('elsewhere')
             ->and(SharedArticle::on('elsewhere')->findOrFail($article->id)->getTranslation('title', 'en'))->toBe('Saperavi')
-            ->and(DB::connection('elsewhere')->table('translations')->count())->toBe(1);
+            ->and(DB::connection('elsewhere')->table('dimensional_values')->count())->toBe(1);
 
         if (TestCase::databaseDriver() === 'sqlite') {
-            expect(DB::table('translations')->count())->toBe(0);
+            expect(DB::table('dimensional_values')->count())->toBe(0);
         }
 
         SharedArticle::saved(fn () => throw new RuntimeException('Failed.'));
 
         expect(fn () => $article->setTranslation('title', 'ka', 'საფერავი')->save())->toThrow(RuntimeException::class)
-            ->and(DB::connection('elsewhere')->table('translations')->count())->toBe(1);
+            ->and(DB::connection('elsewhere')->table('dimensional_values')->count())->toBe(1);
 
         SharedArticle::flushEventListeners();
     });
@@ -337,7 +339,7 @@ describe('connections', function (): void {
 
         $article = (new SharedArticle)->setTranslation('title', 'en', 'Saperavi');
 
-        expect(fn () => $article->save())->toThrow(InvalidTranslatableModelException::class, 'Both must use one connection')
+        expect(fn () => $article->save())->toThrow(InvalidDimensionalModelException::class, 'Both must use one connection')
             ->and($article->exists)->toBeFalse()
             ->and(SharedArticle::query()->count())->toBe(0)
             ->and($article->getDirtyTranslations())->toBe(['en' => ['title' => 'Saperavi']]);
@@ -364,21 +366,29 @@ describe('integrity', function (): void {
         $trashed->delete();
 
         StatefulSharedArticle::query()->whereKey($gone->id)->forceDelete();
-        DB::table('translations')->insert(['translatable_type' => 'App\\Models\\Removed', 'translatable_id' => 1, 'locale_code' => 'en', 'attribute' => 'title', 'value' => '"x"']);
+        DB::table('dimensional_values')->insert(['owner_type' => 'App\\Models\\Removed', 'owner_id' => 1, 'coordinate' => 'locale:en', 'attribute' => 'title', 'value' => '"x"']);
+        DB::table('translation_states')->insert(['translatable_type' => 'App\\Models\\Removed', 'translatable_id' => 1, 'locale_code' => 'en']);
+
+        // Shared values are content-dimensions', states Translations'.
+        $this->artisan('content-dimensions:prune-orphans', ['--pretend' => true])
+            ->expectsOutputToContain('Found 2 orphaned values')
+            ->expectsOutputToContain('Skipped [App\\Models\\Removed]')
+            ->assertSuccessful();
 
         $this->artisan('translations:prune-orphans', ['--pretend' => true])
             ->expectsOutputToContain('Found 2 orphaned rows')
             ->expectsOutputToContain('Skipped [App\\Models\\Removed]')
             ->assertSuccessful();
 
-        expect(Translation::query()->count())->toBe(5)
-            ->and(TranslationState::query()->count())->toBe(4);
+        expect(DimensionalValue::query()->count())->toBe(5)
+            ->and(TranslationState::query()->count())->toBe(5);
 
+        $this->artisan('content-dimensions:prune-orphans')->assertSuccessful();
         $this->artisan('translations:prune-orphans')->assertSuccessful();
 
-        expect(Translation::query()->where('translatable_type', StatefulSharedArticle::class)->pluck('translatable_id')->unique()->sort()->values()->all())->toBe([$kept->id, $trashed->id])
-            ->and(Translation::query()->where('translatable_type', 'App\\Models\\Removed')->count())->toBe(1)
-            ->and(TranslationState::query()->pluck('translatable_id')->unique()->sort()->values()->all())->toBe([$kept->id, $trashed->id]);
+        expect(DimensionalValue::query()->where('owner_type', StatefulSharedArticle::class)->pluck('owner_id')->unique()->sort()->values()->all())->toBe([$kept->id, $trashed->id])
+            ->and(DimensionalValue::query()->where('owner_type', 'App\\Models\\Removed')->count())->toBe(1)
+            ->and(TranslationState::query()->where('translatable_type', StatefulSharedArticle::class)->pluck('translatable_id')->unique()->sort()->values()->all())->toBe([$kept->id, $trashed->id]);
     });
 });
 
@@ -390,7 +400,7 @@ describe('integrity', function (): void {
 function storedTranslationRows(string $class): int
 {
     return match (true) {
-        is_a($class, SharedArticle::class, true) => Translation::query()->count(),
+        is_a($class, SharedArticle::class, true) => DimensionalValue::query()->count(),
         str_contains($class, 'Table') => DB::table('table_article_translations')->count(),
         default => count(array_filter(DB::table('json_articles')->pluck('title')->all())),
     };

@@ -5,31 +5,16 @@ declare(strict_types=1);
 namespace Tipi\Translations\Exceptions;
 
 use LogicException;
-use Tipi\Translations\Attributes\Translatable;
 
 /**
  * A model is not set up correctly for translations.
  */
 final class InvalidTranslatableModelException extends LogicException implements TranslationException
 {
-    public static function missingDeclaration(string $model): self
-    {
-        return new self(sprintf(
-            'Model [%s] uses translations but does not declare its translatable attributes. Add #[%s([...])] to the class.',
-            $model,
-            Translatable::class,
-        ));
-    }
-
-    public static function invalidDeclaration(string $model, string $reason): self
-    {
-        return new self("Invalid translatable attributes on model [{$model}]: {$reason}.");
-    }
-
     public static function missingTranslationModel(string $model, string $translationModel): self
     {
         return new self(sprintf(
-            'Model [%s] stores translations in a table, but [%s] does not exist. Create it, or define a translations() HasMany relation on the model.',
+            'Model [%s] stores translations in a table, but [%s] does not exist. Create it, or define a dimensionalValues() HasMany relation on the model.',
             $model,
             $translationModel,
         ));
@@ -49,6 +34,11 @@ final class InvalidTranslatableModelException extends LogicException implements 
             $related,
             $relatedConnection,
         ));
+    }
+
+    public static function stateOfMultiDimensionalAttribute(string $model, string $attribute): self
+    {
+        return new self("Drafts and sources are kept per attribute and locale, but [{$attribute}] of model [{$model}] varies by other dimensions too.");
     }
 
     public static function invalidStatus(string $reason): self

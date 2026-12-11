@@ -4,76 +4,65 @@ declare(strict_types=1);
 
 namespace Tipi\Translations\Support;
 
-use ReflectionClass;
+use Tipi\ContentDimensions\DimensionRegistry;
+use Tipi\ContentDimensions\Exceptions\InvalidDimensionalModelException;
 use Tipi\Translations\Attributes\Translatable;
-use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
 
 /**
- * Reads and caches #[Translatable] declarations, once per class.
+ * A model's translatable attributes: those that vary by the locale
+ * dimension, read from its content-dimensions declaration.
  *
  * @internal
  */
 final class TranslatableAttributes
 {
     /**
-     * @var array<class-string, array<string, true>>
+     * @var array<class-string, array<string, list<string>>>
      */
     private static array $declarations = [];
 
     /**
      * @param  class-string  $class
      * @return array<string, true> attribute => true, in declaration order
+     *
+     * @throws InvalidDimensionalModelException
      */
     public static function of(string $class): array
     {
-        return self::$declarations[$class] ??= self::read($class);
+        return array_fill_keys(array_keys(self::dimensions($class)), true);
+    }
+
+    /**
+     * Whether the attribute varies by the locale and nothing else.
+     *
+     * @param  class-string  $class
+     */
+    public static function variesByLocaleAlone(string $class, string $attribute): bool
+    {
+        return (self::dimensions($class)[$attribute] ?? null) === [Translatable::DIMENSION];
     }
 
     /**
      * @param  class-string  $class
-     * @return array<string, true>
+     * @return array<string, list<string>> translatable attribute => its dimensions
      */
-    private static function read(string $class): array
+    private static function dimensions(string $class): array
     {
-        for ($reflection = new ReflectionClass($class); $reflection !== false; $reflection = $reflection->getParentClass()) {
-            $attribute = $reflection->getAttributes(Translatable::class)[0] ?? null;
+        if (isset(self::$declarations[$class])) {
+            return self::$declarations[$class];
+        }
 
-            if ($attribute !== null) {
-                return self::validate($class, $attribute->newInstance()->attributes);
+        $model = app(DimensionRegistry::class)->model($class);
+        $attributes = [];
+
+        foreach ($model->attributes() as $attribute) {
+            $dimensions = $model->dimensionsOf($attribute);
+
+            if (in_array(Translatable::DIMENSION, $dimensions, true)) {
+                $attributes[$attribute] = $dimensions;
             }
         }
 
-        throw InvalidTranslatableModelException::missingDeclaration($class);
-    }
-
-    /**
-     * @param  class-string  $class
-     * @param  array<mixed>  $attributes
-     * @return array<string, true>
-     */
-    private static function validate(string $class, array $attributes): array
-    {
-        if ($attributes === []) {
-            throw InvalidTranslatableModelException::invalidDeclaration($class, 'the list is empty');
-        }
-
-        $map = [];
-
-        foreach ($attributes as $attribute) {
-            if (! is_string($attribute) || $attribute === '' || str_contains($attribute, '->') || str_contains($attribute, '.')) {
-                throw InvalidTranslatableModelException::invalidDeclaration(
-                    $class,
-                    'attribute names must be non-empty column names',
-                );
-            }
-
-            if (isset($map[$attribute])) {
-                throw InvalidTranslatableModelException::invalidDeclaration($class, "[{$attribute}] is listed twice");
-            }
-
-            $map[$attribute] = true;
-        }
-
-        return $map;
+        return self::$declarations[$class] = $attributes;
     }
 }

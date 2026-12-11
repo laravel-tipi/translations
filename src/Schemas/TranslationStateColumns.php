@@ -16,9 +16,9 @@ use Tipi\DbSchema\Schema;
  * per model and locale with its workflow data: status, outdated flag,
  * drafts and source fingerprints.
  *
- * Like TranslationColumns, translatable_id comes from one of the
- * MorphKeys traits, and the unique key (one state per model and locale)
- * is named after the package.
+ * translatable_id comes from one of the MorphKeys traits, for the
+ * configured key type, and the unique key (one state per model and
+ * locale) is named after the package.
  */
 #[Timestamps]
 #[Unique(columns: ['translatable_type', 'translatable_id', 'locale_code'], name: 'tipi_translation_states_owner_unique')]

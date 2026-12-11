@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Tipi\ContentDimensions\Exceptions\InvalidCoordinateException;
 use Tipi\Translations\Tests\Fixtures\Models\JsonArticle;
 use Tipi\Translations\Tests\Fixtures\Models\SharedArticle;
 use Tipi\Translations\Tests\Fixtures\Models\TableArticle;
@@ -85,18 +86,18 @@ it('does not fall back from an empty string in queries', function (string $class
         ->and($class::pluckTranslation('title', locale: 'ka', fallback: true)->all())->toBe([$article->id => '']);
 })->with('storages');
 
-it('handles locale codes with quotes and backslashes safely', function (string $class): void {
+it('rejects locale codes that a coordinate cannot hold, before any query', function (string $class): void {
     $odd = 'x\'y"z\\w';
 
     // Configured locales are validated by Localization; database rows
-    // written directly are not.
+    // written directly are not. Coordinates take letters, digits, ".", "_"
+    // and "-" only.
     $this->useDatabaseLocales(['en', $odd]);
 
-    $article = article($class, [$odd => ['title' => 'Odd'], 'en' => ['title' => 'English']]);
-    article($class, ['en' => ['title' => 'Other']]);
+    $article = article($class, ['en' => ['title' => 'English']]);
 
-    expect($class::query()->whereTranslation('title', '=', 'Odd', $odd)->pluck('id')->all())->toBe([$article->getKey()])
-        ->and($class::query()->orderByTranslation('title', locale: $odd)->first()->is($article))->toBeTrue()
-        ->and($class::query()->pluckTranslation('title', locale: $odd)->filter()->all())->toBe([$article->getKey() => 'Odd'])
-        ->and(reload($article)->getTranslation('title', $odd))->toBe('Odd');
+    expect(fn () => $article->setTranslation('title', $odd, 'Odd'))->toThrow(InvalidCoordinateException::class)
+        ->and(fn () => $class::query()->whereTranslation('title', '=', 'Odd', $odd)->get())->toThrow(InvalidCoordinateException::class)
+        ->and(fn () => $article->getTranslation('title', $odd))->toThrow(InvalidCoordinateException::class)
+        ->and(reload($article)->getAllTranslations())->toBe(['en' => ['title' => 'English']]);
 })->with('storages');

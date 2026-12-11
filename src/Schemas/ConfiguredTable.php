@@ -6,7 +6,6 @@ namespace Tipi\Translations\Schemas;
 
 use Illuminate\Database\Eloquent\Model;
 use Tipi\DbSchema\TableMetadata;
-use Tipi\Translations\Config\SharedTableConfig;
 use Tipi\Translations\Config\StatesConfig;
 
 /**
@@ -17,11 +16,6 @@ use Tipi\Translations\Config\StatesConfig;
  */
 final class ConfiguredTable
 {
-    public static function shared(): TableMetadata
-    {
-        return self::of(resolve(SharedTableConfig::class)->model);
-    }
-
     public static function states(): TableMetadata
     {
         return self::of(resolve(StatesConfig::class)->model);

@@ -52,7 +52,7 @@ function readEverything(Closure $load): int
 }
 
 it('reads row-stored translations in a constant number of queries when eager loaded', function (string $class, bool $scope): void {
-    $load = fn () => $scope ? $class::withTranslations()->get() : $class::with('translations')->get();
+    $load = fn () => $scope ? $class::withTranslations()->get() : $class::with('dimensionalValues')->get();
 
     seedArticles($class, 5);
     $few = readEverything($load);
@@ -122,7 +122,7 @@ it('writes a new model and its translations in a bounded number of queries', fun
 
 it('updates an existing model in a bounded number of queries', function (string $class, int $expected): void {
     $article = article($class, ['en' => ['title' => 'Saperavi'], 'ka' => ['title' => 'საფერავი']]);
-    $article = $class === JsonArticle::class ? reload($article) : $class::with('translations')->find($article->getKey());
+    $article = $class === JsonArticle::class ? reload($article) : $class::with('dimensionalValues')->find($article->getKey());
 
     $this->travel(1)->minute();
 
@@ -151,7 +151,7 @@ it('deletes a model and its rows in a bounded number of queries', function (stri
 ]);
 
 it('locks the model once while saving translations and their states', function (string $class, int $expected): void {
-    $article = $class::with(['translationStates', ...($class === StatefulJsonArticle::class ? [] : ['translations'])])
+    $article = $class::with(['translationStates', ...($class === StatefulJsonArticle::class ? [] : ['dimensionalValues'])])
         ->findOrFail(article($class, ['en' => ['title' => 'Saperavi']])->getKey());
 
     $this->travel(1)->minute();

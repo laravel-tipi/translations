@@ -2,6 +2,47 @@
 
 All notable changes to this package are documented here. The package follows semantic versioning; before 1.0, minor versions may break the API.
 
+## 0.5.0 (unreleased)
+
+Translations is built on [laravel-tipi/content-dimensions](https://github.com/laravel-tipi/content-dimensions): translatable attributes are the attributes that vary by its `locale` dimension, and content-dimensions stores, reads, queries and saves them. The translation API is unchanged, but the storage formats change: see "Upgrading from 0.4" below, and `php artisan translations:upgrade`.
+
+### Added
+- Requires `laravel-tipi/content-dimensions` ^0.2. The package registers the `locale` dimension (`LocaleDimension`): Localization's current locale, any locale of its registry, the bound `FallbackPolicy`.
+- Translatable models are content-dimensions models (`TranslatableModel` extends `DimensionalModel`, `#[Translatable]` extends `#[Dimensional]`), so all of content-dimensions works on them: `at(locale: 'ka')`, `whereDimensional()`, write helpers, `getDimensionalChanges()`, dimensional relations, resolved variants.
+- **Other dimensions:** a translatable attribute may vary by a market or channel too (`#[Translatable(['bottle_name'])]` with `#[Dimensional('market', ['bottle_name'])]`). Translation methods address the locale; the other dimensions come from the current context. States cover every value of a locale; drafts and sources take only attributes that vary by the locale alone.
+- `copyTranslations(from: 'de', to: 'de-AT')`: start a locale from another, in every context.
+- `php artisan translations:upgrade` converts what 0.4 stored, in place (`--model`, `--dry-run`, `--shared-table`, `--chunk`).
+- `ContextFallbackPolicy` implements content-dimensions' `ContextualFallbacks`, so `content-dimensions:status` warns about models with resolved variants that use it.
+
+### Changed
+- **Storage formats** are content-dimensions': JSON columns are keyed by coordinate (`{"locale:en": "Saperavi"}`), table storage's `locale_code` column is a `coordinate` column (`locale:en`), and shared storage uses content-dimensions' `dimensional_values` table (`owner_type`, `owner_id`, `coordinate`) instead of `translations`.
+- Table and shared storage's rows are the `dimensionalValues()` relation instead of `translations()`. A custom table storage relation is defined as `dimensionalValues()`. `withTranslations()` still eager loads every row; content-dimensions' `withDimensionalValues()` loads only what reads at the current context need.
+- Shared storage is configured in content-dimensions (`tipi.content-dimensions.shared`: `register_schema`, `model`, and its own `polymorphic.key_type`). A `tipi.translations.shared` group is refused with a pointer there. `tipi.translations.polymorphic.key_type` now applies to the states table only.
+- `translations:prune-orphans` prunes translation states only; `content-dimensions:prune-orphans` prunes shared values.
+- Querying a translatable attribute as a column throws content-dimensions' `DimensionalColumnQueryException`, malformed stored JSON its `MalformedDimensionalValuesException`, and a mismatched shared-table key or connection its `InvalidDimensionalModelException`.
+- Locale codes must fit content-dimensions' coordinate values (letters, digits, `.`, `_`, `-`); others throw `InvalidCoordinateException`.
+- Declaration errors (no or an invalid `#[Translatable]`) throw content-dimensions' `InvalidDimensionalModelException`.
+
+### Removed
+- `Models\Translation`, `Config\SharedTableConfig`, `Schemas\TranslationColumns` and the `*KeyTranslationSchema` classes, `MorphKeyType::translationSchema()`: shared storage's table, model and schemas are content-dimensions'.
+- `Support\TranslatableColumnGuard` (content-dimensions' `DimensionalColumnGuard`), `Support\JsonTranslationSql`, `Exceptions\TranslatableColumnQueryException`, `Exceptions\MalformedTranslationsException`.
+- `InvalidTranslatableModelException::missingDeclaration()` and `invalidDeclaration()`.
+
+### Upgrading from 0.4
+Back up the database first. Then, before deploying code that reads translations:
+
+1. `composer require laravel-tipi/translations:^0.5`, which installs content-dimensions.
+2. **Configuration.** Remove the `shared` group from `config/tipi/translations.php`. If you use shared storage, publish content-dimensions' configuration (`php artisan vendor:publish --tag=content-dimensions-config`), set `shared.register_schema` to `true` and `polymorphic.key_type` to the key type you used. A custom shared model extends `Tipi\ContentDimensions\Models\DimensionalValue` (with `owner_*` columns) and is configured as `tipi.content-dimensions.shared.model`. Don't list a `locale` dimension in content-dimensions' `dimensions`: Translations registers it.
+3. **Code.** Rename relations named `translations` to `dimensionalValues`: a custom table storage relation (`translations(): HasMany` becomes `dimensionalValues(): HasMany`), `with('translations')`, `has('translations')`, `makeVisible('translations')`. Catch the content-dimensions exceptions listed above where you caught the removed ones.
+4. **Schema.**
+   - Table storage: in each translation table's schema, rename `locale_code` to `coordinate`, with a length of 255, and the unique index to the foreign key and `coordinate`. Generate with the rename as the intention, so the values are kept: `php artisan schema:generate --resolve=wine_translations.locale_code=rename:coordinate --resolve=wine_translations.coordinate=modify` (one pair per table).
+   - Shared storage: the old `translations` table is no longer declared. Keep it for step 5 by no longer managing it: `php artisan schema:snapshot translations --forget` (use your table name). `schema:generate` then creates `dimensional_values` and leaves `translations` alone.
+   - Run `php artisan migrate`.
+5. **Data.** `php artisan translations:upgrade --model="App\Models\Wine" --model="App\Models\Grape" --dry-run` reports what would change; run it without `--dry-run` to convert. Name every model with JSON or table storage; shared storage's rows are copied from the `translations` table (`--shared-table` for another name) without naming models. Running it again changes nothing, so it can be repeated after a failure.
+6. Check the translations, then drop the old `translations` table with a migration of your own.
+
+Translation states are unchanged: their table, columns and rows stay as they are.
+
 ## 0.4.0
 
 The package tables are declared with [laravel-tipi/db-schema](https://github.com/laravel-tipi/db-schema) 0.2 instead of published migrations, the configuration moves to `config/tipi/translations.php` with nested, validated groups, and the package requires Localization 0.3. All three are breaking changes; see "Upgrading from 0.3" below.
