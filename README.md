@@ -811,7 +811,7 @@ class Wine extends Model implements TranslatableModel
 **Translation methods address the locale; every other dimension comes from the current context**, as `$wine->at(locale: 'ka')` does. In the Russian market, `getTranslation('bottle_name', 'ka')` reads `locale:ka|market:russia`, `setTranslation()` writes it, `whereTranslation()` compares it, and `getAllTranslations()` shows each locale's values in the current market. `fallback: true` falls back across both dimensions, in content-dimensions' fallback order. Use content-dimensions' methods to address another market (`$wine->at(locale: 'ka', market: 'georgia')`, `getDimensionalValue()`, `whereDimensional()`).
 
 - **States** cover every value of their locale, in any market: a change of a bottle name at `locale:ka|market:russia` marks `ka` current, and a locale keeps its state while any market has a value. `markOtherTranslationsOutdated()` marks the locales that have a value in any market.
-- **Drafts and sources** are per attribute and locale, so they take only attributes that vary by the locale alone. For the others they throw `InvalidTranslatableModelException`.
+- **Drafts and sources** are per value, like translations: in the Russian market, `setTranslationDraft('bottle_name', 'ka', …)` keeps a draft of `locale:ka|market:russia`, and publishing it leaves the other markets' drafts alone. They are stored in the locale's state under the attribute and the rest of its coordinate (`bottle_name@market:russia`); attributes that vary by the locale alone keep their names (`description`). `getTranslationDrafts('ka')` returns the drafts in the current market.
 - **`copyTranslations(from: 'de', to: 'de-AT')`** copies a locale's values in every market (and the values of attributes that vary by the locale alone). Values already in the target locale are kept unless `overwrite: true`.
 
 Everything else of content-dimensions works on translatable models as is: write helpers (`copyDimensionalValues()`, `inheritDimensionalValues()`), `getDimensionalChanges()`, dimensional relations, resolved variants. Locale codes must fit content-dimensions' coordinates (letters, digits, `.`, `_` and `-`), which Localization's configured codes do.
@@ -861,7 +861,7 @@ Supported, and changed only in a new minor version before 1.0 (with an upgrade n
 | Configuration | `config/tipi/translations.php`, `Config\TranslationsConfig`, `StatesConfig`, `PolymorphicConfig`, `Support\MorphKeyType` (cases, `stateSchema()`) |
 | Schemas | `Schemas\TranslationStateColumns`, `Schemas\MorphKeys\*MorphKey`, the concrete `Schemas\*KeyTranslationStateSchema` classes (to reference by class) |
 | Commands | `translations:prune-orphans` and `translations:upgrade`, with their options |
-| Exceptions | everything in `Exceptions`, all implementing `TranslationException` |
+| Exceptions | everything in `Exceptions`, all implementing `TranslationException`. `MissingTranslationException`, `AttributeNotTranslatableException` and `TranslationLockException` extend content-dimensions' `MissingDimensionalValueException`, `AttributeNotDimensionalException` and `DimensionalLockException` |
 
 Everything marked `@internal` is not: the hooks `HasTranslationStates` adds to your models for content-dimensions, `TranslationLocales`, `StringKeyMorphMany`, `TranslatableAttributes`, `Schemas\ConfiguredTable`, `Concerns\ValidatesConfiguration`, the command classes, and `MorphKeyType`'s key checks. Don't call or override them. What content-dimensions provides is its public API, documented in its README.
 

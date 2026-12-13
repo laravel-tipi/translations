@@ -3,9 +3,13 @@
 declare(strict_types=1);
 
 use Tipi\ContentDimensions\DimensionRegistry;
+use Tipi\ContentDimensions\Exceptions\AttributeNotDimensionalException;
+use Tipi\ContentDimensions\Exceptions\DimensionalLockException;
+use Tipi\ContentDimensions\Exceptions\MissingDimensionalValueException;
 use Tipi\Translations\Contracts\FallbackPolicy;
 use Tipi\Translations\Exceptions\AttributeNotTranslatableException;
-use Tipi\Translations\Exceptions\InvalidTranslatableModelException;
+use Tipi\Translations\Exceptions\MissingTranslationException;
+use Tipi\Translations\Exceptions\TranslationLockException;
 use Tipi\Translations\LocaleDimension;
 use Tipi\Translations\Tests\Fixtures\Dimensions\MarketDimension;
 use Tipi\Translations\Tests\Fixtures\Models\JsonArticle;
@@ -96,6 +100,21 @@ describe('the locale dimension', function (): void {
 
         expect($dimension->fallbacksDependOnContext())->toBeFalse()
             ->and($dimension->fallbacks('ka'))->toBe(['en']);
+    });
+
+    it('throws exceptions that content-dimensions\' handlers catch too', function (): void {
+        $article = article(JsonArticle::class, ['en' => ['title' => 'Saperavi']]);
+
+        expect(fn () => $article->getTranslationOrFail('title', 'ka'))->toThrow(MissingDimensionalValueException::class, 'Translation [title] for locale [ka] is missing')
+            ->and(fn () => $article->getTranslation('slug', 'en'))->toThrow(AttributeNotDimensionalException::class, 'Attribute [slug] is not translatable')
+            ->and(new TranslationLockException(JsonArticle::class, 1))->toBeInstanceOf(DimensionalLockException::class);
+
+        try {
+            $article->getTranslationOrFail('title', 'ka');
+        } catch (MissingTranslationException $exception) {
+            expect($exception->coordinate)->toBe('locale:ka')
+                ->and($exception->locale)->toBe('ka');
+        }
     });
 
     it('reads at a locale with content-dimensions\' own methods', function (): void {
@@ -226,14 +245,123 @@ describe('attributes that vary by other dimensions too', function (): void {
             ->and($article->isTranslationOutdated('en'))->toBeFalse();
     });
 
-    it('keeps drafts and sources for attributes that vary by the locale alone', function (Closure $call): void {
-        expect(fn () => $call(new MarketArticle))->toThrow(InvalidTranslatableModelException::class, '[bottle_name] of model ['.MarketArticle::class.'] varies by other dimensions too');
-    })->with([
-        'setTranslationDraft' => [fn (MarketArticle $article) => $article->setTranslationDraft('bottle_name', 'en', 'Draft')],
-        'getTranslationDraft' => [fn (MarketArticle $article) => $article->getTranslationDraft('bottle_name', 'en')],
-        'setTranslationSource' => [fn (MarketArticle $article) => $article->setTranslationSource('bottle_name', 'en', 'abc')],
-        'getTranslationSource' => [fn (MarketArticle $article) => $article->getTranslationSource('bottle_name', 'en')],
-    ]);
+    it('keeps drafts per market, under the attribute and the rest of its coordinate', function (): void {
+        $article = marketArticle();
+        $article->setTranslationDraft('bottle_name', 'ka', 'საფერავი რეზერვი', ['en' => 'a'])->setTranslationDraft('title', 'ka', 'საფერავი');
+        useMarket('russia');
+        $article->setTranslationDraft('bottle_name', 'ka', 'საფერავი რუსეთი', ['en' => 'b'])->save();
+
+        $state = reload($article)->getTranslationState('ka');
+
+        expect($state->drafts)->toEqual([
+            'bottle_name@market:default' => ['value' => 'საფერავი რეზერვი', 'source' => ['en' => 'a']],
+            'bottle_name@market:russia' => ['value' => 'საფერავი რუსეთი', 'source' => ['en' => 'b']],
+            'title' => ['value' => 'საფერავი', 'source' => null],
+        ]);
+
+        $article = reload($article);
+
+        expect($article->getTranslationDraft('bottle_name', 'ka'))->toBe('საფერავი რუსეთი')
+            ->and($article->getTranslationDraftSource('bottle_name', 'ka'))->toBe(['en' => 'b'])
+            ->and($article->getTranslationDrafts('ka'))->toBe(['title' => 'საფერავი', 'bottle_name' => 'საფერავი რუსეთი']);
+
+        useMarket('georgia');
+
+        expect($article->hasTranslationDraft('bottle_name', 'ka'))->toBeFalse()
+            ->and($article->getTranslationDrafts('ka'))->toBe(['title' => 'საფერავი']);
+
+        useMarket('default');
+
+        expect($article->getTranslationDraft('bottle_name', 'ka'))->toBe('საფერავი რეზერვი');
+    });
+
+    it('publishes a market\'s draft without touching the other markets\'', function (): void {
+        $article = marketArticle();
+        $article->setTranslationDraft('bottle_name', 'ka', 'საფერავი რეზერვი');
+        useMarket('russia');
+        $article->setTranslationDraft('bottle_name', 'ka', 'საფერავი რუსეთი')->save();
+
+        $article->setTranslation('bottle_name', 'ka', 'საფერავი რუსეთი')
+            ->setTranslationSource('bottle_name', 'ka', ['en' => 'b'])
+            ->forgetTranslationDraft('bottle_name', 'ka')
+            ->save();
+
+        $article = reload($article);
+
+        expect($article->getTranslation('bottle_name', 'ka'))->toBe('საფერავი რუსეთი')
+            ->and($article->hasTranslationDraft('bottle_name', 'ka'))->toBeFalse()
+            ->and($article->getTranslationSource('bottle_name', 'ka'))->toBe(['en' => 'b']);
+
+        useMarket('default');
+
+        expect($article->getTranslation('bottle_name', 'ka'))->toBeNull()
+            ->and($article->getTranslationDraft('bottle_name', 'ka'))->toBe('საფერავი რეზერვი')
+            ->and($article->getTranslationSource('bottle_name', 'ka'))->toBeNull();
+    });
+
+    it('forgets the source of a value changed in one market only', function (): void {
+        $article = marketArticle();
+        $article->setTranslation('bottle_name', 'ka', 'საფერავი')->setTranslationSource('bottle_name', 'ka', 'default source');
+        useMarket('russia');
+        $article->setTranslation('bottle_name', 'ka', 'საფერავი რუსეთი')->setTranslationSource('bottle_name', 'ka', 'russia source')->save();
+
+        // Changed without a new source.
+        $article->setTranslation('bottle_name', 'ka', 'საფერავი რუსეთი 2020')->save();
+        $article = reload($article);
+
+        expect($article->getTranslationSource('bottle_name', 'ka'))->toBeNull();
+
+        useMarket('default');
+
+        expect($article->getTranslationSource('bottle_name', 'ka'))->toBe('default source');
+
+        // Removed: its source goes with it.
+        $article->forgetTranslation('bottle_name', 'ka')->save();
+
+        expect(reload($article)->getTranslationState('ka')->sources)->toBeNull();
+    });
+
+    it('keeps a locale\'s state while a draft is left in any market', function (): void {
+        $article = marketArticle();
+        useMarket('russia');
+        $article->setTranslation('bottle_name', 'ka', 'საფერავი რუსეთი')->save();
+        $article->setTranslationDraft('bottle_name', 'ka', 'საფერავი რუსეთი 2020')->save();
+        $article->markTranslationOutdated('ka');
+
+        $article->forgetTranslation('bottle_name', 'ka')->save();
+        $state = reload($article)->getTranslationState('ka');
+
+        expect($state)->not->toBeNull()
+            ->and($state->isOutdated())->toBeFalse()
+            ->and(array_keys($state->drafts))->toBe(['bottle_name@market:russia']);
+    });
+
+    it('keeps the drafts of every market across a lock', function (): void {
+        $article = marketArticle();
+        useMarket('russia');
+        $article->setTranslationDraft('bottle_name', 'ka', 'საფერავი რუსეთი')->save();
+
+        $article = reload($article);
+        $article->lockTranslationsForUpdate(function (MarketArticle $locked): void {
+            expect($locked->getTranslationDraft('bottle_name', 'ka'))->toBe('საფერავი რუსეთი');
+
+            $locked->setTranslation('bottle_name', 'ka', 'საფერავი რუსეთი')->forgetTranslationDraft('bottle_name', 'ka')->save();
+        });
+
+        expect(reload($article)->getTranslation('bottle_name', 'ka'))->toBe('საფერავი რუსეთი')
+            ->and(reload($article)->getTranslationState('ka')->drafts)->toBeNull();
+    });
+
+    it('reads drafts and sources stored by 0.5 for attributes that vary by the locale alone', function (): void {
+        $article = marketArticle();
+        $article->translationStates()->create(['locale_code' => 'ka', 'drafts' => ['title' => ['value' => 'საფერავი', 'source' => 'x']], 'sources' => ['title' => 'y']]);
+
+        $article = reload($article);
+
+        expect($article->getTranslationDraft('title', 'ka'))->toBe('საფერავი')
+            ->and($article->getTranslationDraftSource('title', 'ka'))->toBe('x')
+            ->and($article->getTranslationSource('title', 'ka'))->toBe('y');
+    });
 
     it('still keeps drafts of the model\'s other attributes', function (): void {
         $article = marketArticle();

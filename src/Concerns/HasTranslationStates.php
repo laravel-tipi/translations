@@ -31,8 +31,12 @@ use Tipi\Translations\Support\TranslatableAttributes;
  *
  * A state covers every value of its locale, in any context: a change of
  * a bottle name at locale:ka|market:russia marks "ka" current. Drafts and
- * sources are per attribute and locale, so they take only attributes that
- * vary by the locale alone.
+ * sources are per value: per attribute and locale, and for an attribute
+ * that varies by other dimensions too, per context. Like translations,
+ * their methods take the locale; the other dimensions come from the
+ * current context. They are stored in the locale's state under the
+ * attribute's name ("description"), followed by the rest of the
+ * coordinate for such attributes ("bottle_name@market:russia").
  *
  * It takes part in save(), lockTranslationsForUpdate() and delete()
  * through content-dimensions' extension hooks (see "Building on this
@@ -44,8 +48,8 @@ trait HasTranslationStates
 {
     /**
      * Draft and source changes not written yet: locale => kind
-     * ("drafts", "sources") => attribute => value (null removes). A draft
-     * is stored as ['value' => …, 'source' => …].
+     * ("drafts", "sources") => state key => value (null removes). A draft
+     * is stored as ['value' => …, 'source' => …]. See stateKey().
      *
      * @var array<string, array<string, array<string, mixed>>>
      */
@@ -165,6 +169,8 @@ trait HasTranslationStates
     }
 
     /**
+     * The drafts of the locale in the current context.
+     *
      * @return array<string, mixed> attribute => draft
      */
     public function getTranslationDrafts(string|Locale $locale): array
@@ -223,7 +229,9 @@ trait HasTranslationStates
     }
 
     /**
-     * Unsaved draft and source changes: locale => kind => attribute => value.
+     * Unsaved draft and source changes, in every context: locale => kind
+     * => key => value, keyed as stored ("bottle_name@market:russia" for an
+     * attribute that varies by other dimensions too).
      *
      * @return array<string, array<string, array<string, mixed>>>
      */
@@ -234,48 +242,75 @@ trait HasTranslationStates
 
     private function stateValue(string $kind, string $attribute, string|Locale $locale): mixed
     {
-        $this->ensureTranslatableState($attribute);
         $code = $this->translationLocales()->code($locale);
+        $key = $this->stateKey($attribute, $code);
 
-        if (array_key_exists($attribute, $this->translationStateChanges[$code][$kind] ?? [])) {
-            return $this->translationStateChanges[$code][$kind][$attribute];
+        if (array_key_exists($key, $this->translationStateChanges[$code][$kind] ?? [])) {
+            return $this->translationStateChanges[$code][$kind][$key];
         }
 
-        return $this->getTranslationState($code)?->getAttribute($kind)[$attribute] ?? null;
+        return $this->getTranslationState($code)?->getAttribute($kind)[$key] ?? null;
     }
 
     /**
-     * @return array<string, mixed>
+     * The values of the locale in the current context, in declaration
+     * order (databases may reorder JSON keys).
+     *
+     * @return array<string, mixed> attribute => value
      */
     private function stateValues(string $kind, string|Locale $locale): array
     {
         $code = $this->translationLocales()->code($locale);
-        $values = array_replace($this->getTranslationState($code)?->getAttribute($kind) ?? [], $this->translationStateChanges[$code][$kind] ?? []);
+        $stored = array_replace($this->getTranslationState($code)?->getAttribute($kind) ?? [], $this->translationStateChanges[$code][$kind] ?? []);
+        $values = [];
 
-        $values = array_filter($values, fn (mixed $value): bool => $value !== null);
+        foreach ($this->getTranslatableAttributes() as $attribute) {
+            $value = $stored[$this->stateKey($attribute, $code)] ?? null;
 
-        // In declaration order: databases may reorder JSON keys.
-        return array_intersect_key(array_replace(array_flip($this->getTranslatableAttributes()), $values), $values);
+            if ($value !== null) {
+                $values[$attribute] = $value;
+            }
+        }
+
+        return $values;
     }
 
     private function changeStateValue(string $kind, string $attribute, string|Locale $locale, mixed $value): static
     {
-        $this->ensureTranslatableState($attribute);
+        $code = $this->translationLocales()->code($locale);
 
-        $this->translationStateChanges[$this->translationLocales()->code($locale)][$kind][$attribute] = $value;
+        $this->translationStateChanges[$code][$kind][$this->stateKey($attribute, $code)] = $value;
 
         return $this;
     }
 
-    private function ensureTranslatableState(string $attribute): void
+    /**
+     * Where a draft or source of the attribute is stored in the locale's
+     * state: the attribute's name, followed for an attribute that varies
+     * by other dimensions too by the rest of its coordinate in the current
+     * context ("bottle_name@market:russia").
+     */
+    private function stateKey(string $attribute, string $locale): string
     {
         if (! $this->isTranslatableAttribute($attribute)) {
             throw new AttributeNotTranslatableException(static::class, $attribute);
         }
 
-        if (! TranslatableAttributes::variesByLocaleAlone(static::class, $attribute)) {
-            throw InvalidTranslatableModelException::stateOfMultiDimensionalAttribute(static::class, $attribute);
+        if (TranslatableAttributes::variesByLocaleAlone(static::class, $attribute)) {
+            return $attribute;
         }
+
+        return self::stateKeyAt($attribute, $this->getModelDimensions()->writeCoordinate($attribute, [Translatable::DIMENSION => $locale]));
+    }
+
+    /**
+     * The state key of the attribute's value at a coordinate.
+     */
+    private static function stateKeyAt(string $attribute, Coordinate $coordinate): string
+    {
+        $context = $coordinate->without(Translatable::DIMENSION);
+
+        return $context->isEmpty() ? $attribute : $attribute.'@'.$context->key();
     }
 
     /*
@@ -327,8 +362,12 @@ trait HasTranslationStates
         foreach ($changes as $key => $attributes) {
             $coordinate = Coordinate::fromKey((string) $key);
 
-            if ($coordinate->has(Translatable::DIMENSION)) {
-                $byLocale[$coordinate->get(Translatable::DIMENSION)] = [...$byLocale[$coordinate->get(Translatable::DIMENSION)] ?? [], ...$attributes];
+            if (! $coordinate->has(Translatable::DIMENSION)) {
+                continue;
+            }
+
+            foreach (array_keys($attributes) as $attribute) {
+                $byLocale[$coordinate->get(Translatable::DIMENSION)][] = self::stateKeyAt((string) $attribute, $coordinate);
             }
         }
 
@@ -400,9 +439,9 @@ trait HasTranslationStates
     }
 
     /**
-     * The translations a save wrote: locale => attribute => value.
+     * The translations a save wrote: locale => their state keys.
      *
-     * @param  array<string, array<string, mixed>>  $changes
+     * @param  array<string, list<string>>  $changes
      */
     private function syncTranslationStates(array $changes): void
     {
@@ -415,9 +454,9 @@ trait HasTranslationStates
             // with the state changes, later in the same save.
             $sources = $this->loadedTranslationStates()->firstWhere('locale_code', $locale)?->sources ?? [];
 
-            foreach (array_keys($attributes) as $attribute) {
-                if (isset($sources[$attribute]) && ! array_key_exists($attribute, $this->translationStateChanges[$locale]['sources'] ?? [])) {
-                    $this->translationStateChanges[$locale]['sources'][$attribute] = null;
+            foreach ($attributes as $key) {
+                if (isset($sources[$key]) && ! array_key_exists($key, $this->translationStateChanges[$locale]['sources'] ?? [])) {
+                    $this->translationStateChanges[$locale]['sources'][$key] = null;
                 }
             }
 

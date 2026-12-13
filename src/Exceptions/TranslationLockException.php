@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Tipi\Translations\Exceptions;
 
-use RuntimeException;
 use Throwable;
+use Tipi\ContentDimensions\Exceptions\DimensionalLockException;
 
 /**
  * lockTranslationsForUpdate() cannot give its guarantee, so it refused to
@@ -17,21 +17,23 @@ use Throwable;
  * it (rollback journal). The surrounding transaction must be rolled back
  * and retried; IMMEDIATE transactions ('transaction_mode' => 'IMMEDIATE')
  * avoid it, because they take the write lock when they begin.
+ *
+ * It is content-dimensions' DimensionalLockException, so handlers of
+ * either catch it.
  */
-final class TranslationLockException extends RuntimeException implements TranslationException
+final class TranslationLockException extends DimensionalLockException implements TranslationException
 {
-    public function __construct(
-        public readonly string $model,
-        public readonly mixed $key,
-        ?Throwable $previous = null,
-    ) {
+    public function __construct(string $model, mixed $key, ?Throwable $previous = null)
+    {
+        parent::__construct($model, $key, $previous);
+
         // Not worded like a database error: Laravel would take it for one
         // and skip rolling back the savepoint.
-        parent::__construct(sprintf(
+        $this->message = sprintf(
             'Translations of model [%s]%s cannot be locked: the surrounding SQLite transaction reads a snapshot that another connection has changed since, '
             .'so the callback would decide from stale values. Roll back and retry the surrounding transaction, or use IMMEDIATE transactions.',
             $model,
             is_int($key) || is_string($key) ? " with key [{$key}]" : '',
-        ), previous: $previous);
+        );
     }
 }

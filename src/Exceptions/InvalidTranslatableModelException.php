@@ -36,11 +36,6 @@ final class InvalidTranslatableModelException extends LogicException implements 
         ));
     }
 
-    public static function stateOfMultiDimensionalAttribute(string $model, string $attribute): self
-    {
-        return new self("Drafts and sources are kept per attribute and locale, but [{$attribute}] of model [{$model}] varies by other dimensions too.");
-    }
-
     public static function invalidStatus(string $reason): self
     {
         return new self("Invalid translation status: {$reason}.");

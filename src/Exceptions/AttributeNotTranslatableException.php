@@ -4,17 +4,23 @@ declare(strict_types=1);
 
 namespace Tipi\Translations\Exceptions;
 
-use InvalidArgumentException;
+use Tipi\ContentDimensions\Exceptions\AttributeNotDimensionalException;
 
-final class AttributeNotTranslatableException extends InvalidArgumentException implements TranslationException
+/**
+ * The attribute isn't declared #[Translatable]. It is content-dimensions'
+ * AttributeNotDimensionalException, so handlers of either catch it.
+ */
+final class AttributeNotTranslatableException extends AttributeNotDimensionalException implements TranslationException
 {
     /**
      * @param  class-string  $model
      */
     public function __construct(
         public readonly string $model,
-        public readonly string $attribute,
+        string $attribute,
     ) {
-        parent::__construct("Attribute [{$attribute}] is not translatable on model [{$model}].");
+        parent::__construct($model, $attribute);
+
+        $this->message = "Attribute [{$attribute}] is not translatable on model [{$model}].";
     }
 }

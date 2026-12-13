@@ -2,7 +2,23 @@
 
 All notable changes to this package are documented here. The package follows semantic versioning; before 1.0, minor versions may break the API.
 
-## 0.5.0 (unreleased)
+## 0.6.0 (unreleased)
+
+### Added
+- **Drafts and sources for attributes that vary by other dimensions too** (a bottle name by locale and market). Like translations, the draft and source methods take the locale and read the other dimensions from the current context: in the Russian market, `setTranslationDraft('bottle_name', 'ka', …)` keeps a draft of `locale:ka|market:russia`. Publishing, changing or removing a value in one market clears that market's draft or source only. States stay one per locale: a draft in any market keeps its locale's state.
+
+### Changed
+- Requires `laravel-tipi/content-dimensions` ^0.2.1.
+- `MissingTranslationException`, `AttributeNotTranslatableException` and `TranslationLockException` extend content-dimensions' `MissingDimensionalValueException`, `AttributeNotDimensionalException` and `DimensionalLockException`, so handlers of either catch them. Their messages and properties are unchanged; they gain the parent's (`coordinate`, `class`).
+- `getDirtyTranslationStates()` keys the changes of such attributes as they are stored (`bottle_name@market:russia`).
+
+### Removed
+- `InvalidTranslatableModelException::stateOfMultiDimensionalAttribute()`: nothing throws it any more.
+
+### Upgrading from 0.5
+Nothing to do: drafts and sources stored by 0.5 keep their keys (attribute names), and the database tables are unchanged.
+
+## 0.5.0
 
 Translations is built on [laravel-tipi/content-dimensions](https://github.com/laravel-tipi/content-dimensions): translatable attributes are the attributes that vary by its `locale` dimension, and content-dimensions stores, reads, queries and saves them. The translation API is unchanged, but the storage formats change: see "Upgrading from 0.4" below, and `php artisan translations:upgrade`.
 

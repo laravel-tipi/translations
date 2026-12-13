@@ -131,7 +131,9 @@ With attributes that vary by more than the locale:
 - **Drafts and sources** are per attribute and locale. For an attribute that
   also varies by market, one draft per locale is ambiguous. Proposed: in
   0.5, drafts and sources accept only attributes that vary by locale alone,
-  and throw for the others. Extend later if needed.
+  and throw for the others. Extend later if needed. (0.6 does: they are
+  keyed by attribute and the rest of the coordinate,
+  "bottle_name@market:russia", in the locale's state.)
 
 **What content-dimensions provides (0.2.0, built).** States are written in
 the save's transaction, reloaded by the lock, restored after a failed save
@@ -234,7 +236,8 @@ MySQL 8.4 and PostgreSQL 15 and 18.
 1. `translations:upgrade` is built, tested against 0.4 tables.
 2. content-dimensions 0.2.0 gets the hooks and `prune-orphans`.
 3. Version 0.5.0.
-4. Drafts and sources accept only attributes that vary by locale alone.
+4. Drafts and sources accept only attributes that vary by locale alone
+   (0.5; 0.6 keeps them per context).
 5. Variants with a context-dependent fallback policy: `content-dimensions:status`
    warns, through an optional `Contracts\ContextualFallbacks` on dimensions
    (content-dimensions knows nothing of Localization's contexts).
