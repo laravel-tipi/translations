@@ -8,7 +8,7 @@ All notable changes to this package are documented here. The package follows sem
 - **Drafts and sources for attributes that vary by other dimensions too** (a bottle name by locale and market). Like translations, the draft and source methods take the locale and read the other dimensions from the current context: in the Russian market, `setTranslationDraft('bottle_name', 'ka', …)` keeps a draft of `locale:ka|market:russia`. Publishing, changing or removing a value in one market clears that market's draft or source only. States stay one per locale: a draft in any market keeps its locale's state.
 
 ### Changed
-- Requires `laravel-tipi/content-dimensions` ^0.2.1.
+- Requires `laravel-tipi/content-dimensions` ^0.2.2, whose exceptions are no longer `final` (its 0.2.1 tag has 0.2.0's code).
 - `MissingTranslationException`, `AttributeNotTranslatableException` and `TranslationLockException` extend content-dimensions' `MissingDimensionalValueException`, `AttributeNotDimensionalException` and `DimensionalLockException`, so handlers of either catch them. Their messages and properties are unchanged; they gain the parent's (`coordinate`, `class`).
 - `getDirtyTranslationStates()` keys the changes of such attributes as they are stored (`bottle_name@market:russia`).
 
