@@ -22,7 +22,7 @@
         "illuminate/contracts": "^13.0",
         "illuminate/database": "^13.0",
         "illuminate/support": "^13.0",
-        "laravel-tipi/content-dimensions": "^0.2.21",
+        "laravel-tipi/content-dimensions": "^0.3.0",
         "laravel-tipi/db-schema": "^0.2.0",
         "laravel-tipi/localization": "^0.3.0",
         "laravel-tipi/support": "^1.0.12",

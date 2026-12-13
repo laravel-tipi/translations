@@ -112,7 +112,7 @@ available on the model as is.
 `AttributeNotTranslatableException` and `TranslationLockException` are kept
 and thrown by the translation methods. *As built:* they don't extend their
 content-dimensions counterparts yet, which are `final` in 0.2.0;
-content-dimensions 0.2.2 makes them extendable (its 0.2.1 tag has 0.2.0's code).
+content-dimensions 0.2.21 makes them extendable (its 0.2.1 and 0.2.2 tags have 0.2.0's code).
 
 ## States
 

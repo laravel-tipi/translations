@@ -814,6 +814,8 @@ class Wine extends Model implements TranslatableModel
 - **Drafts and sources** are per value, like translations: in the Russian market, `setTranslationDraft('bottle_name', 'ka', …)` keeps a draft of `locale:ka|market:russia`, and publishing it leaves the other markets' drafts alone. They are stored in the locale's state under the attribute and the rest of its coordinate (`bottle_name@market:russia`); attributes that vary by the locale alone keep their names (`description`). `getTranslationDrafts('ka')` returns the drafts in the current market.
 - **`copyTranslations(from: 'de', to: 'de-AT')`** copies a locale's values in every market (and the values of attributes that vary by the locale alone). Values already in the target locale are kept unless `overwrite: true`.
 
+The locale dimension lists every locale of Localization's registry with its name (content-dimensions' `ListsValues`: `Dimensions::values('locale')`), for interfaces that let people choose among dimensions' values.
+
 Everything else of content-dimensions works on translatable models as is: write helpers (`copyDimensionalValues()`, `inheritDimensionalValues()`), `getDimensionalChanges()`, dimensional relations, resolved variants. Locale codes must fit content-dimensions' coordinates (letters, digits, `.`, `_` and `-`), which Localization's configured codes do.
 
 ## Common mistakes and edge cases

@@ -6,6 +6,7 @@ use Tipi\ContentDimensions\DimensionRegistry;
 use Tipi\ContentDimensions\Exceptions\AttributeNotDimensionalException;
 use Tipi\ContentDimensions\Exceptions\DimensionalLockException;
 use Tipi\ContentDimensions\Exceptions\MissingDimensionalValueException;
+use Tipi\Localization\LocaleRegistry;
 use Tipi\Translations\Contracts\FallbackPolicy;
 use Tipi\Translations\Exceptions\AttributeNotTranslatableException;
 use Tipi\Translations\Exceptions\MissingTranslationException;
@@ -74,6 +75,17 @@ describe('the locale dimension', function (): void {
         useContext('admin');
 
         expect($dimension->fallbacks('de'))->toBe(['ka', 'en']);
+    });
+
+    it('lists every locale of the registry with its name', function (): void {
+        $values = app(DimensionRegistry::class)->values('locale');
+        $registry = app(LocaleRegistry::class);
+
+        expect(app(DimensionRegistry::class)->get('locale')->label())->toBe('Locale')
+            ->and(array_keys($values))->toBe($registry->all()->keys()->all())
+            ->and($values['ka'])->toBe($registry->get('ka')->name)
+            // Inactive locales too, as has() accepts them.
+            ->and(array_keys($values))->toContain(...$registry->all()->reject->isActive()->keys()->all());
     });
 
     it('restores the locale when the callback throws', function (): void {
