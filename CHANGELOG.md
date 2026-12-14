@@ -2,7 +2,7 @@
 
 All notable changes to this package are documented here. The package follows semantic versioning; before 1.0, minor versions may break the API.
 
-## 0.6.1 (unreleased)
+## 0.6.1
 
 ### Added
 - The locale dimension implements content-dimensions' `ListsValues`: `Dimensions::values('locale')` lists every locale of Localization's registry, active or not, in display order, with its name.
@@ -10,7 +10,7 @@ All notable changes to this package are documented here. The package follows sem
 ### Changed
 - Requires `laravel-tipi/content-dimensions` ^0.3.0.
 
-## 0.6.0 (unreleased)
+## 0.6.0
 
 ### Added
 - **Drafts and sources for attributes that vary by other dimensions too** (a bottle name by locale and market). Like translations, the draft and source methods take the locale and read the other dimensions from the current context: in the Russian market, `setTranslationDraft('bottle_name', 'ka', …)` keeps a draft of `locale:ka|market:russia`. Publishing, changing or removing a value in one market clears that market's draft or source only. States stay one per locale: a draft in any market keeps its locale's state.
